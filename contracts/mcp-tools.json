@@ -1,0 +1,227 @@
+{
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Read owned mandate/executor with the current grant. REQUEST_NOT_FOUND means\n        absent only in this agent/account scope, not a global absence or submission\n        authority. Unavailable state is an error, never evidence of absence.\n        ",
+      "inputSchema": {
+        "properties": {
+          "account_id": {
+            "title": "Account Id",
+            "type": "string"
+          },
+          "request_key": {
+            "title": "Request Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "request_key"
+        ],
+        "title": "read_mandateArguments",
+        "type": "object"
+      },
+      "name": "read_mandate",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "read_mandateDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Request owned executor stop; remaining exposure and held risk require readback.",
+      "inputSchema": {
+        "properties": {
+          "account_id": {
+            "title": "Account Id",
+            "type": "string"
+          },
+          "request_key": {
+            "title": "Request Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "request_key"
+        ],
+        "title": "stop_mandateArguments",
+        "type": "object"
+      },
+      "name": "stop_mandate",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "stop_mandateDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "",
+      "inputSchema": {
+        "$defs": {
+          "LimitTWAPRequest": {
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "maxLength": 80,
+                "title": "Amount",
+                "type": "string"
+              },
+              "connector_name": {
+                "default": "hyperliquid_perpetual",
+                "title": "Connector Name",
+                "type": "string"
+              },
+              "interval_seconds": {
+                "maximum": 3600,
+                "minimum": 1,
+                "title": "Interval Seconds",
+                "type": "integer"
+              },
+              "price": {
+                "maxLength": 80,
+                "title": "Price",
+                "type": "string"
+              },
+              "side": {
+                "default": 1,
+                "title": "Side",
+                "type": "integer"
+              },
+              "slices": {
+                "maximum": 20,
+                "minimum": 2,
+                "title": "Slices",
+                "type": "integer"
+              },
+              "trading_pair": {
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:]+-USD$",
+                "title": "Trading Pair",
+                "type": "string"
+              }
+            },
+            "required": [
+              "trading_pair",
+              "amount",
+              "price",
+              "slices",
+              "interval_seconds"
+            ],
+            "title": "LimitTWAPRequest",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "account_id": {
+            "title": "Account Id",
+            "type": "string"
+          },
+          "config": {
+            "$ref": "#/$defs/LimitTWAPRequest"
+          },
+          "request_key": {
+            "title": "Request Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "request_key",
+          "config"
+        ],
+        "title": "submit_timedArguments",
+        "type": "object"
+      },
+      "name": "submit_timed",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "submit_timedDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "",
+      "inputSchema": {
+        "properties": {
+          "account_id": {
+            "title": "Account Id",
+            "type": "string"
+          },
+          "request_key": {
+            "title": "Request Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "request_key"
+        ],
+        "title": "read_timedArguments",
+        "type": "object"
+      },
+      "name": "read_timed",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "read_timedDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "",
+      "inputSchema": {
+        "properties": {
+          "account_id": {
+            "title": "Account Id",
+            "type": "string"
+          },
+          "request_key": {
+            "title": "Request Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "request_key"
+        ],
+        "title": "stop_timedArguments",
+        "type": "object"
+      },
+      "name": "stop_timed",
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "stop_timedDictOutput",
+        "type": "object"
+      }
+    }
+  ]
+}

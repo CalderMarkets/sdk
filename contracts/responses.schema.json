@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lyrn.website/contracts/calder/sdk-responses/v1",
+  "title": "Calder explicit read-consumption response overlay v1",
+  "$comment": "Source-extracted documented profile; not on-wire version negotiation or deployment equality. Custom formats are descriptive; preserve strings, no coercion. Additional keys retained.",
+  "$defs": {
+    "OrderIntent": {
+      "type": "object",
+      "properties": {
+        "client_order_id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "exchange_order_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "client_order_id",
+        "state",
+        "exchange_order_id"
+      ],
+      "additionalProperties": true
+    },
+    "RequestSnapshot": {
+      "type": "object",
+      "properties": {
+        "mandate_id": {
+          "type": "string"
+        },
+        "executor_id": {
+          "type": "string"
+        },
+        "request_key": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {},
+              "required": [],
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reconciliation": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {},
+              "required": [],
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "executor": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {},
+              "required": [],
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "order_intents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrderIntent"
+          }
+        },
+        "policy": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": true
+        },
+        "controller": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {},
+              "required": [],
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "coordinator_state": {
+          "type": "string"
+        },
+        "risk_released": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string"
+        },
+        "plan": {}
+      },
+      "required": [
+        "mandate_id",
+        "executor_id",
+        "request_key",
+        "state",
+        "outcome",
+        "reconciliation"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/RequestSnapshot"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "files": {
+    "mcp-tools.json": "e344267db74efc1680510280c6da384223a94f88c84d4f377c558308af66ae0c",
+    "openapi.json": "0222c17586eb984a527297e31d013f95e3714bb3d0b6f7e7999a65b702fd5007"
+  },
+  "operations": 7,
+  "paths": 7,
+  "scope": "SDK retained public interface subset; hosted consumer cutover requires separate verification",
+  "tools": 5
+}
