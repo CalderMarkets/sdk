@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "calder-markets-sdk"
+version = "0.1.0"
+description = "Async Python client for Calder Markets timed execution and request observation."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["aiohttp==3.14.4"]
+classifiers = [
+  "Typing :: Typed",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Framework :: AsyncIO",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio", "mypy", "build", "setuptools>=77", "wheel"]
+
+[tool.setuptools]
+include-package-data = false
+packages = ["calder_markets", "calder_markets.resources", "calder_markets.types"]
+
+[tool.setuptools.package-data]
+calder_markets = ["py.typed", "openapi.json"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.mypy]
+python_version = "3.11"
+check_untyped_defs = true
+explicit_package_bases = true
+files = ["calder_markets", "examples"]
