@@ -21,6 +21,9 @@ classifiers = [
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio", "mypy", "build", "setuptools>=77", "wheel"]
 
+[project.scripts]
+calder = "calder_markets.cli:main"
+
 [tool.setuptools]
 include-package-data = false
 packages = ["calder_markets", "calder_markets.resources", "calder_markets.types"]

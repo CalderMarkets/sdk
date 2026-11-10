@@ -30,6 +30,14 @@ Creating/rendering `prepared` performs no network I/O. The function above is an 
 
 The existing timed contract declares 2–20 slices and an interval of 1–3600 seconds. Amount and price stay exact decimal strings. Omitted connector/side fields remain omitted; the SDK does not insert server defaults, reinterpret amounts, choose prices, or run a trading algorithm. Local validation checks JSON structure; financial validity and execution are serving-system responsibilities.
 
+## Inspect before connecting
+
+```sh
+calder prepare --operation read_timed_v1_accounts__account_id__timed_execution__request_key__get --input read.json
+calder read --operation read_timed_v1_accounts__account_id__timed_execution__request_key__get --account-id caller-account --request-key caller-limit-7
+```
+
+`read.json` contains `{"path_parameters":{"account_id":"caller-account","request_key":"caller-limit-7"}}`. `prepare` is offline. `read` requires protected `CALDER_ENDPOINT` and `CALDER_BEARER_TOKEN`; it accepts only the three named account-bound GET operations. The CLI has no execute/write command. `watch` observes a bounded original-request stream with explicit sample and duration bounds.
 
 ## Scope
 
