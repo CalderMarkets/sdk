@@ -45,6 +45,16 @@ The finite HTTP contract contains seven operations: connection check, timed subm
 
 Use `CalderSyncClient.execute(prepared)` for same-thread synchronous access. It owns one persistent async client/Runner, rejects reentrancy and running-event-loop use, and closes resources explicitly. Async clients require `async with`; sync snapshot iterators require `with`.
 
+## Integration material
+
+- [Quickstart](docs/quickstart.md) and [API routes](docs/api.md)
+- [Architecture and ownership](docs/sdk-architecture.md)
+- [Compatibility and serving boundary](docs/compatibility.md)
+- [Hosted tools](docs/mcp.md)
+- [Agent integration](docs/agent-guide.md)
+- [Timed terms](examples/typed_configuration.py), [synthetic lifecycle](examples/offline_workflow.py), [same-thread read](examples/sync_workflow.py), [bounded callbacks](examples/consume_snapshots.py)
+- [HTTP contract](contracts/openapi.json) and [snapshot contract](contracts/responses.schema.json)
+
 ## Development
 
 Python 3.11+; the sole runtime dependency is pinned `aiohttp==3.14.4`.
@@ -56,6 +66,34 @@ python -m pytest -q
 python -m build --no-isolation
 ```
 
+Install the development dependencies, then run typechecking and tests after changes. Tests use synthetic data and loopback servers; no service credentials are needed. Build the distributions and run the package checks to verify isolated imports and the timed prepare/review/execute/read lifecycle in fresh environments:
+
+```sh
+python tests/test_distribution.py --consumer dist
+python tests/test_distribution.py --sdist-consumer dist
+```
+
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+## Mixed original reads and offline application integration
+
+Use `calder check-reads --input reads.json` to admit a complete finite manifest
+offline, then explicitly choose bounded `collect` or `follow`. Default JSONL
+contains local per-position metadata, not whole response bodies. Optional bounded
+scalar selection supports missing/null distinction and first/change/terminal
+observations with application-owned completion policy.
+
+The [coordinated-read guide](docs/coordinated-reads.md) covers flags, scalar
+budgets, sync ownership and exact finite fixtures. Run the fully synthetic
+same-real-client application without endpoint credentials:
+
+```sh
+python -m examples.sync_offline_application
+```
+
+It collects common/timed originals, follows selected scalar changes, closes a
+common-stream group early and performs an explicit retained read using the same
+borrowed `CalderSyncClient` using its normal production constructor.
