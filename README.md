@@ -73,6 +73,7 @@ python tests/test_distribution.py --consumer dist
 python tests/test_distribution.py --sdist-consumer dist
 ```
 
+The distribution checks use `CALDER_WHEELHOUSE` for locally available dependency wheels and `CALDER_NETWORK_GUARD` for the child-process loopback guard. The workflow prepares both before running these commands. Wheel checks install the built package outside the checkout; source-distribution checks rebuild the extracted archive and run its shipped tests and installed consumer.
 
 ## License
 
