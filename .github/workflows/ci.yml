@@ -97,9 +97,9 @@ jobs:
       - name: Run SDK tests
         run: python -m pytest -q -rP --junitxml=dist/tests.xml
       - name: Check installed SDK
-        run: python tests/test_distribution.py --consumer dist
+        run: python -c "import runpy; runpy.run_path('tests/test_distribution.py', run_name='__main__')" --consumer dist
       - name: Check source distribution
-        run: python tests/test_distribution.py --sdist-consumer dist
+        run: python -c "import runpy; runpy.run_path('tests/test_distribution.py', run_name='__main__')" --sdist-consumer dist
       - name: Upload test results and packages
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
