@@ -1,4 +1,5 @@
 """Quarantine an unavailable original; explicitly continue with another read."""
+from examples.typed_configuration import receipt_for, error_receipt
 import asyncio
 import json
 from calder_markets import CalderClientError, RequestOptions
@@ -8,7 +9,7 @@ from examples.collect_originals import original_reads
 
 async def read_available(client, original):
     try:
-        result = await client.execute_with_info(original, options=RequestOptions(1, 128))
+        result = await client.execute_with_info(original, options=RequestOptions(1, 65536))
     except CalderClientError:
         return {"available": False}
     # No value reaches downstream processing until the complete read succeeds.
@@ -18,7 +19,7 @@ async def read_available(client, original):
 async def demonstrate():
     a, b, _ = original_reads()
     fixture = scripted_client((HttpStep(a, raw=RawBody((BodyChunk(b'{"amount":'),))),
-                               HttpStep(b, {"amount": "0.0200"})))
+                               HttpStep(b, receipt_for(b ,quantity="0.0200"))))
     async with fixture as client:
         quarantined = await read_available(client, a)
         retained = await read_available(client, b)

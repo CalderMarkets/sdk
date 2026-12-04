@@ -10,7 +10,7 @@ from test_response_consumption import request_snapshot
 
 
 def connection(count=3):
-    return StreamConnection([text_frame(json.dumps(request_snapshot())) for _ in range(count)])
+    return StreamConnection([text_frame(json.dumps({"contract_version": 4, "kind": "snapshot", "request": request_snapshot()})) for _ in range(count)])
 
 
 @pytest.mark.asyncio
@@ -23,7 +23,7 @@ async def test_ordered_backpressure_completed_count_and_client_not_owned(client,
             seen.append((snapshot["request_key"], wire.receive_count))
             await asyncio.sleep(0)
             assert wire.receive_count == len(seen)
-        assert await consume_request_snapshots(client, "acct", "original", callback, max_snapshots=3, timeout=1) == 3
+        assert await consume_request_snapshots(client, "acct", "ordinary_order", "original", callback, max_snapshots=3, timeout=1) == 3
         assert seen == [("original", 1), ("original", 2), ("original", 3)]
         assert wire.closed and not sessions[0].closed
         assert len(sessions[0].sockets) == 1 and not sessions[0].sent
@@ -44,7 +44,7 @@ async def test_callback_exception_primary_even_when_cleanup_fails(client, sessio
         async def callback(snapshot):
             raise original
         with pytest.raises(CallbackError) as caught:
-            await consume_request_snapshots(client, "acct", "original", callback, max_snapshots=3, timeout=1)
+            await consume_request_snapshots(client, "acct", "ordinary_order", "original", callback, max_snapshots=3, timeout=1)
         assert caught.value is original
         assert wire.closed and wire.receive_count == 1 and not sessions[0].closed
 
@@ -70,8 +70,8 @@ async def test_cancellation_during_failure_close_propagates(client, sessions, co
     async with client:
         wire = BlockingClose(connection().frames)
         sessions[0].connections.append(wire)
-        options = {"paths": [("state",)]} if consumer is consume_request_changes else {}
-        task = asyncio.create_task(consumer(client, "acct", "original", callback,
+        options = {"paths": [("worker",)]} if consumer is consume_request_changes else {}
+        task = asyncio.create_task(consumer(client, "acct", "ordinary_order", "original", callback,
                                             max_snapshots=3, timeout=10, **options))
         try:
             await asyncio.wait_for(close_started.wait(), 1)
@@ -104,7 +104,7 @@ async def test_deadline_during_callback_cancels_and_awaits_its_cleanup(client, s
                 await asyncio.sleep(0)
                 cleanup.append("done")
         with pytest.raises(CalderPollingTimeout):
-            await consume_request_snapshots(client, "acct", "original", callback, max_snapshots=3, timeout=.02)
+            await consume_request_snapshots(client, "acct", "ordinary_order", "original", callback, max_snapshots=3, timeout=.02)
         assert cleanup == ["done"] and wire.closed and wire.receive_count == 1
 
 
@@ -117,7 +117,7 @@ async def test_caller_cancellation_propagates_and_closes_stream(client, sessions
         async def callback(snapshot):
             entered.set()
             await asyncio.Event().wait()
-        task = asyncio.create_task(consume_request_snapshots(client, "acct", "original", callback, max_snapshots=3, timeout=1))
+        task = asyncio.create_task(consume_request_snapshots(client, "acct", "ordinary_order", "original", callback, max_snapshots=3, timeout=1))
         await entered.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -141,7 +141,7 @@ async def test_late_noncooperative_open_is_closed_without_callback(client, monke
     async def callback(snapshot):
         called.append(snapshot)
     with pytest.raises(CalderPollingTimeout):
-        await consume_request_snapshots(client, "acct", "original", callback, max_snapshots=1, timeout=.01)
+        await consume_request_snapshots(client, "acct", "ordinary_order", "original", callback, max_snapshots=1, timeout=.01)
     assert closed == [True] and not called
 
 
@@ -152,7 +152,7 @@ async def test_invalid_bounds_fail_before_stream_open(client, sessions):
             raise AssertionError("not called")
         for count, timeout in ((0, 1), (True, 1), (1, 0), (1, float("inf"))):
             with pytest.raises(ValueError):
-                await consume_request_snapshots(client, "acct", "original", callback, max_snapshots=count, timeout=timeout)
+                await consume_request_snapshots(client, "acct", "ordinary_order", "original", callback, max_snapshots=count, timeout=timeout)
         assert not sessions[0].sockets
 
 
@@ -185,10 +185,10 @@ async def test_wrong_key_rejected_before_async_callback_and_owned_cleanup_is_exa
     async def callback(snapshot):
         seen.append(snapshot)
     async with client:
-        wire = Wire([text_frame(json.dumps(value))])
+        wire = Wire([text_frame(json.dumps({"contract_version": 4, "kind": "snapshot", "request": value}))])
         sessions[0].connections.append(wire)
         with pytest.raises(CalderStreamError) as caught:
-            await consume_request_snapshots(client, "acct", "requested-private-reference", callback,
+            await consume_request_snapshots(client, "acct", "ordinary_order", "requested-private-reference", callback,
                                             max_snapshots=2, timeout=1)
         assert isinstance(caught.value, (CalderClientError, ConnectionError)) and caught.value.status is None
         public = str(caught.value) + repr(caught.value) + repr(vars(caught.value))

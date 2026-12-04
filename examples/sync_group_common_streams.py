@@ -28,10 +28,10 @@ def main():
     parser.add_argument("--common-keys", nargs=2, default=("common-a", "common-b"))
     parser.add_argument("--failure-policy", choices=("isolate", "fail_fast"), required=True)
     args = parser.parse_args()
-    identities = tuple((args.account_id, key) for key in args.common_keys)
-    prepared = tuple(prepare_operation("read_v1_accounts__account_id__requests__request_key__get",
-                                       path_parameters={"account_id": account, "request_key": key})
-                     for account, key in identities)
+    identities = tuple((args.account_id, "ordinary_order", key) for key in args.common_keys)
+    prepared = tuple(prepare_operation("read_request",
+                                       path_parameters={**{"account_id": account, "request_key": key}, "task": task})
+                     for account, task, key in identities)
     if not args.observe:
         print(json.dumps({"plan": "common-streams", "streams": len(identities), "sends": 0}))
         return

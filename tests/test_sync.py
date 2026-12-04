@@ -1,4 +1,5 @@
 """Same-thread Runner ownership, sync callbacks and context-only pull readers."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 import asyncio
 import json
 import threading
@@ -20,7 +21,7 @@ def scripted(session):
 
 
 def snapshots(session, count=3):
-    wire = StreamConnection([text_frame(json.dumps(request_snapshot())) for _ in range(count)])
+    wire = StreamConnection([text_frame(json.dumps({"contract_version": 4, "kind": "snapshot", "request": request_snapshot()})) for _ in range(count)])
     session.connections.append(wire)
     return wire
 
@@ -28,11 +29,11 @@ def snapshots(session, count=3):
 def test_persistent_loop_direct_and_context_ownership_repeat_close(sessions):
     client = CalderSyncClient("https://scoped.invalid", "synthetic")
     session = scripted(sessions[0])
-    session.replies.extend([Reply({"read": 1}), Reply({"read": 2})])
-    prepared = prepare_operation(READ, path_parameters={"account_id": "acct", "request_key": "original"})
+    session.replies.extend([Reply(request_receipt("acct", "ordinary_order", "original")), Reply(request_receipt("acct", "ordinary_order", "original"))])
+    prepared = prepare_operation(READ, path_parameters={**{"account_id": "acct", "request_key": "original"}, "task": "ordinary_order"})
     loop = client._runner.get_loop()
     with client:
-        assert client.execute(prepared) == {"read": 1}
+        assert client.execute(prepared) == receipt_for(prepared)
         assert client.execute_with_info(prepared).status_code == 200
         assert client._runner.get_loop() is loop
     client.close()
@@ -93,7 +94,7 @@ def test_snapshot_iterator_requires_context_and_closes_on_break_and_client_close
     with CalderSyncClient("https://scoped.invalid", "synthetic") as client:
         session = sessions[0]
         wire = snapshots(session)
-        reader = client.request_snapshots("acct", "original", max_snapshots=3, timeout=1)
+        reader = client.request_snapshots("acct", "ordinary_order", "original", max_snapshots=3, timeout=1)
         with pytest.raises(RuntimeError, match="explicit iterator context"):
             next(reader)
         assert not session.sockets
@@ -101,7 +102,7 @@ def test_snapshot_iterator_requires_context_and_closes_on_break_and_client_close
             assert next(reader)["request_key"] == "original"
         assert wire.closed and wire.receive_count == 1 and not session.closed
         other = snapshots(session)
-        reader = client.request_snapshots("acct", "original", max_snapshots=3, timeout=1)
+        reader = client.request_snapshots("acct", "ordinary_order", "original", max_snapshots=3, timeout=1)
         reader.__enter__()
         next(reader)
         client.close()
@@ -113,17 +114,17 @@ def test_sync_callback_may_make_sequential_calls_and_completion_wins_late_resume
     with CalderSyncClient("https://scoped.invalid", "synthetic") as client:
         session = scripted(sessions[0])
         wire = snapshots(session, 1)
-        session.replies.append(Reply({"selected": True}))
-        prepared = prepare_operation(READ, path_parameters={"account_id": "acct", "request_key": "original"})
+        session.replies.append(Reply(request_receipt("acct", "ordinary_order", "original")))
+        prepared = prepare_operation(READ, path_parameters={**{"account_id": "acct", "request_key": "original"}, "task": "ordinary_order"})
         def callback(snapshot):
             with pytest.raises(RuntimeError):
                 asyncio.get_running_loop()
             assert not client._busy
-            assert client.execute(prepared) == {"selected": True}
-        assert client.consume_request_snapshots("acct", "original", callback, max_snapshots=1, timeout=1) == 1
+            assert client.execute(prepared) == receipt_for(prepared)
+        assert client.consume_request_snapshots("acct", "ordinary_order", "original", callback, max_snapshots=1, timeout=1) == 1
         assert wire.closed and wire.receive_count == 1
         wire = snapshots(session, 1)
-        with client.request_snapshots("acct", "original", max_snapshots=1, timeout=.02) as reader:
+        with client.request_snapshots("acct", "ordinary_order", "original", max_snapshots=1, timeout=.02) as reader:
             next(reader)
             time.sleep(.03)
             with pytest.raises(StopIteration):
@@ -136,7 +137,7 @@ def test_sync_callback_overrun_is_cooperative_and_coroutine_is_closed(sessions):
         session = sessions[0]
         wire = snapshots(session)
         with pytest.raises(CalderPollingTimeout):
-            client.consume_request_snapshots("acct", "original", lambda snapshot: time.sleep(.03), max_snapshots=3, timeout=.01)
+            client.consume_request_snapshots("acct", "ordinary_order", "original", lambda snapshot: time.sleep(.03), max_snapshots=3, timeout=.01)
         assert wire.closed and wire.receive_count == 1
         wire = snapshots(session)
         abandoned = []
@@ -147,7 +148,7 @@ def test_sync_callback_overrun_is_cooperative_and_coroutine_is_closed(sessions):
             abandoned.append(coroutine)
             return coroutine
         with pytest.raises(TypeError, match="must return None"):
-            client.consume_request_snapshots("acct", "original", accidental, max_snapshots=3, timeout=1)
+            client.consume_request_snapshots("acct", "ordinary_order", "original", accidental, max_snapshots=3, timeout=1)
         assert abandoned[0].cr_frame is None and wire.closed
 
 
@@ -157,7 +158,7 @@ def test_iterator_parse_error_and_callback_error_close_without_wrapping(sessions
         wire = StreamConnection([text_frame("{}")])
         session.connections.append(wire)
         with pytest.raises(Exception):
-            with client.request_snapshots("acct", "original", max_snapshots=1, timeout=1) as reader:
+            with client.request_snapshots("acct", "ordinary_order", "original", max_snapshots=1, timeout=1) as reader:
                 next(reader)
         assert wire.closed
         wire = snapshots(session)
@@ -165,7 +166,7 @@ def test_iterator_parse_error_and_callback_error_close_without_wrapping(sessions
         def callback(snapshot):
             raise failure
         with pytest.raises(LookupError) as caught:
-            client.consume_request_snapshots("acct", "original", callback, max_snapshots=3, timeout=1)
+            client.consume_request_snapshots("acct", "ordinary_order", "original", callback, max_snapshots=3, timeout=1)
         assert caught.value is failure and wire.closed and wire.receive_count == 1
 
 
@@ -186,14 +187,14 @@ def test_sync_snapshot_correlation_before_delivery_and_primary_cleanup(sessions,
     seen = []
     with CalderSyncClient("https://scoped.invalid", "synthetic") as client:
         session = sessions[0]
-        wire = Wire([text_frame(json.dumps(value))])
+        wire = Wire([text_frame(json.dumps({"contract_version": 4, "kind": "snapshot", "request": value}))])
         session.connections.append(wire)
         def consume():
             if mode == "iterator":
-                with client.request_snapshots("acct", "original", max_snapshots=1, timeout=1) as reader:
+                with client.request_snapshots("acct", "ordinary_order", "original", max_snapshots=1, timeout=1) as reader:
                     seen.extend(reader)
             else:
-                assert client.consume_request_snapshots("acct", "original", seen.append, max_snapshots=1, timeout=1) == 1
+                assert client.consume_request_snapshots("acct", "ordinary_order", "original", seen.append, max_snapshots=1, timeout=1) == 1
         if key != "original":
             with pytest.raises(CalderStreamError) as caught:
                 consume()
@@ -220,7 +221,7 @@ def test_snapshot_deadline_expires_after_entry_before_first_demand(sessions, mon
     with CalderSyncClient("https://scoped.invalid", "synthetic") as client:
         session = sessions[0]
         wire = snapshots(session)
-        reader = client.request_snapshots("acct", "original", max_snapshots=3, timeout=5)
+        reader = client.request_snapshots("acct", "ordinary_order", "original", max_snapshots=3, timeout=5)
         with reader:
             assert not session.sockets and not session.sent
             now[0] = 6.0
@@ -241,7 +242,7 @@ def test_snapshot_construction_delay_does_not_consume_entry_deadline(sessions, m
     with CalderSyncClient("https://scoped.invalid", "synthetic") as client:
         session = sessions[0]
         wire = snapshots(session)
-        reader = client.request_snapshots("acct", "original", max_snapshots=3, timeout=5)
+        reader = client.request_snapshots("acct", "ordinary_order", "original", max_snapshots=3, timeout=5)
         now[0] = 100.0
         with reader:
             assert not session.sockets and not session.sent
@@ -260,7 +261,7 @@ def test_snapshot_context_without_demand_preserves_body_error_and_opens_nothing(
     with CalderSyncClient("https://scoped.invalid", "synthetic") as client:
         session = sessions[0]
         with pytest.raises(LookupError) as caught:
-            with client.request_snapshots("acct", "original", max_snapshots=1, timeout=5):
+            with client.request_snapshots("acct", "ordinary_order", "original", max_snapshots=1, timeout=5):
                 assert not session.sockets
                 raise failure
         assert caught.value is failure
@@ -274,7 +275,7 @@ def test_snapshot_cancelled_open_preserves_cancellation_and_releases_adapter(ses
         session = sessions[0]
         session.connections.append(failure)
         with pytest.raises(asyncio.CancelledError) as caught:
-            with client.request_snapshots("acct", "original", max_snapshots=1, timeout=5) as reader:
+            with client.request_snapshots("acct", "ordinary_order", "original", max_snapshots=1, timeout=5) as reader:
                 assert not session.sockets
                 next(reader)
         assert caught.value is failure and len(session.sockets) == 1
@@ -314,7 +315,7 @@ def test_production_context_cleanup_precedence(sessions, monkeypatch, owner, bod
             await super().close()
             if owner == "iterator":
                 raise cleanup
-    wire = Wire([text_frame(json.dumps(request_snapshot()))])
+    wire = Wire([text_frame(json.dumps({"contract_version": 4, "kind": "snapshot", "request": request_snapshot()}))])
     session.connections.append(wire)
     if owner == "client":
         session_close = session.close
@@ -332,13 +333,13 @@ def test_production_context_cleanup_precedence(sessions, monkeypatch, owner, bod
         with pytest.raises(expected_type) as caught:
             if owner == "client":
                 with client:
-                    reader = client.group_request_snapshots((("acct", "original"),), max_snapshots=2, timeout=1, failure_policy="isolate")
+                    reader = client.group_request_snapshots((("acct", "ordinary_order", "original"),), max_snapshots=2, timeout=1, failure_policy="isolate")
                     reader.__enter__()
                     next(reader)
                     if body is not None:
                         raise body
             else:
-                with client.group_request_snapshots((("acct", "original"),), max_snapshots=2, timeout=1, failure_policy="isolate") as reader:
+                with client.group_request_snapshots((("acct", "ordinary_order", "original"),), max_snapshots=2, timeout=1, failure_policy="isolate") as reader:
                     next(reader)
                     if body is not None:
                         raise body
@@ -364,11 +365,11 @@ def test_production_close_does_not_lose_later_fresh_interruption(sessions, monke
         async def close(self):
             await super().close()
             raise RuntimeError("earlier-adapter")
-    wires = [Wire([text_frame(json.dumps(request_snapshot()))]) for _ in range(2)]
+    wires = [Wire([text_frame(json.dumps({"contract_version": 4, "kind": "snapshot", "request": request_snapshot()}))]) for _ in range(2)]
     readers = []
     for wire in wires:
         session.connections.append(wire)
-        reader = client.group_request_snapshots((("acct", "original"),), max_snapshots=2, timeout=1, failure_policy="isolate")
+        reader = client.group_request_snapshots((("acct", "ordinary_order", "original"),), max_snapshots=2, timeout=1, failure_policy="isolate")
         reader.__enter__()
         next(reader)
         readers.append(reader)
@@ -451,7 +452,7 @@ def test_failed_pull_uses_context_cleanup_precedence(sessions, monkeypatch, prim
         run(create)
         calls.append("closed")
         raise cleanup
-    reader = client.request_snapshots("acct", "original", max_snapshots=3, timeout=1)
+    reader = client.request_snapshots("acct", "ordinary_order", "original", max_snapshots=3, timeout=1)
     try:
         with reader:
             assert next(reader)["request_key"] == "original"

@@ -1,4 +1,6 @@
 """Execute examples against synthetic transport, including installed-consumer use."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
+import json
 import asyncio
 import importlib
 import sys
@@ -13,13 +15,13 @@ from examples.offline_workflow import demonstrate
 
 @pytest.fixture
 def settings():
-    return ReadSettings("https://scoped.invalid", "synthetic-bearer", "acct", "original")
+    return ReadSettings("https://scoped.invalid", "synthetic-bearer", "acct", "ordinary_order", "original")
 
 
 def test_settings_are_explicit_and_bearer_is_not_in_repr():
     value = ReadSettings.from_environment({
         "CALDER_ENDPOINT": "https://scoped.invalid", "CALDER_BEARER_TOKEN": "synthetic-private-value",
-        "CALDER_ACCOUNT_ID": "acct", "CALDER_REQUEST_KEY": "original",
+        "CALDER_ACCOUNT_ID": "acct", "CALDER_TASK": "ordinary_order", "CALDER_REQUEST_KEY": "original",
     })
     assert "synthetic-private-value" not in repr(value)
     assert value.account_id == "acct"
@@ -33,9 +35,9 @@ def test_settings_are_explicit_and_bearer_is_not_in_repr():
 @pytest.mark.asyncio
 async def test_read_example_is_one_get(client, sessions, settings):
     async with client:
-        value = {"decimal": "0.01000"}
+        value = request_receipt("acct", "ordinary_order", "original", quantity="0.01000")
         sessions[0].replies.append(Reply(value))
-        assert await read_retained(client, settings) is value
+        assert await read_retained(client, settings) == value
         assert sessions[0].sent[0].method == "GET"
         assert len(sessions[0].sent) == 1
     assert '"0.01000"' in render_result(value)
@@ -44,11 +46,11 @@ async def test_read_example_is_one_get(client, sessions, settings):
 @pytest.mark.asyncio
 async def test_observe_example_reads_then_receives_exact_frame_budget(client, sessions, settings):
     async with client:
-        sessions[0].replies.append(Reply({"retained": True}))
-        connection = StreamConnection([text_frame('{"n":1}'), text_frame('{"n":2}')])
+        sessions[0].replies.append(Reply())
+        connection = StreamConnection([text_frame(json.dumps(stream_receipt("acct", "ordinary_order", "original", worker="active"))), text_frame(json.dumps(stream_receipt("acct", "ordinary_order", "original", worker="completed")))])
         sessions[0].connections.append(connection)
         assert await observe_frames(client, settings, count=2, receive_timeout=1) == [
-            {"retained": True}, {"n": 1}, {"n": 2},
+            request_receipt("acct", "ordinary_order", "original"), stream_receipt("acct", "ordinary_order", "original", worker="active"), stream_receipt("acct", "ordinary_order", "original", worker="completed"),
         ]
         assert connection.receive_count == 2
         assert connection.close_count == 1
@@ -61,7 +63,7 @@ async def test_observe_example_closes_when_receive_budget_expires(client, sessio
         async def receive(self):
             await asyncio.Event().wait()
     async with client:
-        sessions[0].replies.append(Reply({}))
+        sessions[0].replies.append(Reply())
         connection = SlowConnection()
         sessions[0].connections.append(connection)
         with pytest.raises(asyncio.TimeoutError):
@@ -84,9 +86,9 @@ async def test_bad_observation_budget_never_sends(client, sessions, settings, co
 @pytest.mark.asyncio
 async def test_wait_example_uses_caller_chosen_serving_field(client, sessions, settings):
     async with client:
-        sessions[0].replies.append(Reply({"application_field": "my-final"}))
-        value = await observe_until(client, settings, field_name="application_field", final_labels=["my-final"], timeout=1)
-        assert value == {"application_field": "my-final"}
+        sessions[0].replies.append(Reply(request_receipt("acct", "ordinary_order", "original", worker="completed")))
+        value = await observe_until(client, settings, field_name="state", final_labels=["completed"], timeout=1)
+        assert value == request_receipt("acct", "ordinary_order", "original", worker="completed")
         assert [s.method for s in sessions[0].sent] == ["GET"]
 
 
@@ -94,9 +96,9 @@ async def test_wait_example_uses_caller_chosen_serving_field(client, sessions, s
 async def test_offline_write_example_never_uses_real_network():
     result = await demonstrate()
     assert result["methods"] == ["POST", "GET", "POST"]
-    assert result["created"] == {"example_only": "submission acknowledged"}
-    assert result["observed"] == {"observation": "synthetic"}
-    assert result["retained"]["config"]["amount"] == "0.1000"
+    assert result["created"]["submission"]["receipt"] == "creation_acknowledged"
+    assert result["observed"]["request"]["task"] == "ordinary_order"
+    assert result["retained"]["intent"]["terms"]["quantity"] == "0.0100"
 
 
 @pytest.mark.parametrize("module", [
@@ -108,7 +110,7 @@ async def test_offline_write_example_never_uses_real_network():
     "concurrent_original_conversations", "sync_offline_application",
 ])
 def test_import_has_no_io_or_credential_requirement(monkeypatch, module):
-    for name in ("CALDER_ENDPOINT", "CALDER_BEARER_TOKEN", "CALDER_ACCOUNT_ID", "CALDER_REQUEST_KEY"):
+    for name in ("CALDER_ENDPOINT", "CALDER_BEARER_TOKEN", "CALDER_ACCOUNT_ID", "CALDER_TASK", "CALDER_REQUEST_KEY"):
         monkeypatch.delenv(name, raising=False)
     imported = importlib.reload(importlib.import_module("examples." + module))
     assert callable(imported.main)
@@ -117,7 +119,7 @@ def test_import_has_no_io_or_credential_requirement(monkeypatch, module):
 @pytest.fixture
 def command_environment(monkeypatch):
     for name, value in {"CALDER_ENDPOINT": "https://scoped.invalid", "CALDER_BEARER_TOKEN": "synthetic-command-private",
-                        "CALDER_ACCOUNT_ID": "acct", "CALDER_REQUEST_KEY": "original"}.items():
+                        "CALDER_ACCOUNT_ID": "acct", "CALDER_TASK": "ordinary_order", "CALDER_REQUEST_KEY": "original"}.items():
         monkeypatch.setenv(name, value)
 
 
@@ -144,16 +146,16 @@ def test_observation_main_until_and_frame_modes(monkeypatch, sessions, command_e
     opened = []
     def factory(**kwargs):
         session = Session(**kwargs)
-        session.replies.append(Reply({"selected": "done", "amount": "0.0100"}))
-        session.connections.append(StreamConnection([text_frame('{"event":"example"}')]))
+        session.replies.append(Reply(request_receipt("acct", "ordinary_order", "original", worker="completed")))
+        session.connections.append(StreamConnection([text_frame(json.dumps(stream_receipt("acct", "ordinary_order", "original")))]))
         opened.append(session)
         return session
     monkeypatch.setattr("aiohttp.ClientSession", factory)
-    invoke_main(monkeypatch, "observe_request", ["--until-field", "selected", "--final-label", "done", "--timeout", "1"])
+    invoke_main(monkeypatch, "observe_request", ["--until-field", "state", "--final-label", "completed", "--timeout", "1"])
     assert '"0.0100"' in capsys.readouterr().out
     assert [x.method for x in opened[0].sent] == ["GET"] and not opened[0].sockets
     invoke_main(monkeypatch, "observe_request", ["--frames", "1", "--receive-timeout", "1"])
-    assert '"event"' in capsys.readouterr().out
+    assert '"snapshot"' in capsys.readouterr().out
     assert len(opened[1].sent) == len(opened[1].sockets) == 1
     assert all(s.closed and s.close_count == 1 for s in opened)
 
@@ -163,12 +165,12 @@ def test_observation_main_deadline_is_safe_nonzero(monkeypatch, command_environm
     opened = []
     def factory(**kwargs):
         session = Session(**kwargs)
-        session.replies.append(Reply({"selected": None, "private": "do-not-print"}))
+        session.replies.append(Reply(request_receipt("acct", "ordinary_order", "original", worker="active")))
         opened.append(session)
         return session
     monkeypatch.setattr("aiohttp.ClientSession", factory)
     with pytest.raises(SystemExit) as caught:
-        invoke_main(monkeypatch, "observe_request", ["--until-field", "selected", "--final-label", "done", "--timeout", "0.01"])
+        invoke_main(monkeypatch, "observe_request", ["--until-field", "state", "--final-label", "completed", "--timeout", "0.01"])
     output = capsys.readouterr()
     assert caught.value.code == 1 and "observation_deadline" in output.err
     assert "do-not-print" not in output.err + output.out

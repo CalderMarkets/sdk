@@ -1,4 +1,6 @@
 """Synthetic raw-response delivery checks; native aiohttp wire tests run separately."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
+import json
 import asyncio
 import pytest
 from calder_markets import (RequestOptions, CalderClientError, CalderResponseError,
@@ -16,28 +18,29 @@ def raw(*chunks):
 @pytest.mark.parametrize("body", [b'{', b'\xff', b'{} {}', b'{} trailing'])
 async def test_decode_failure_taxonomy_and_independent_original(mode, body):
     a, b, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, raw=raw(body)), HttpStep(b, {"retained": True})))
+    fixture = scripted_client((HttpStep(a, raw=raw(body)), HttpStep(b, receipt_for(b))))
     async with fixture as client:
         with pytest.raises(CalderResponseError) as caught:
             if mode == "legacy":
-                await client.read("example-account", "original-a")
+                await client.read("example-account", "ordinary_order", "original-a")
             else:
                 await client.execute(a, options=RequestOptions(1, 128 if mode == "capped" else None))
         assert caught.value.status == 200 and body.decode(errors="replace") not in str(caught.value)
-        assert await client.execute(b) == {"retained": True}
+        assert await client.execute(b) == receipt_for(b)
     assert fixture.closed and len(fixture.calls) == 2
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("limit,success", [(21, True), (20, False)])
-async def test_split_body_exact_limit_probe_and_remainder(limit, success):
+@pytest.mark.parametrize("success", [True, False])
+async def test_split_body_exact_limit_probe_and_remainder(success):
     a, _, _ = original_reads()
-    payload = b'{"amount":"0.010000"}'
-    assert len(payload) == 21
+    expected = receipt_for(a, quantity="0.010000")
+    payload = json.dumps(expected).encode()
+    limit = len(payload) if success else len(payload) - 1
     fixture = scripted_client((HttpStep(a, raw=raw(payload[:3], payload[3:])),))
     async with fixture as client:
         if success:
-            assert await client.execute(a, options=RequestOptions(1, limit)) == {"amount": "0.010000"}
+            assert await client.execute(a, options=RequestOptions(1, limit)) == expected
         else:
             with pytest.raises(CalderResponseError):
                 await client.execute(a, options=RequestOptions(1, limit))
@@ -51,7 +54,9 @@ async def test_empty_whitespace_null_and_prefix_fault_require_eof():
                                HttpStep(a, raw=raw(b'null')), HttpStep(a, raw=RawBody((
                                    BodyChunk(b'{}'), BodyChunk(fault="disconnect"))))))
     async with fixture as client:
-        assert [await client.execute(a) for _ in range(3)] == [None, None, None]
+        for _ in range(3):
+            with pytest.raises(CalderResponseError):
+                await client.execute(a)
         with pytest.raises(CalderResponseError) as caught:
             await client.execute(a)
         assert caught.value.status == 200
@@ -63,14 +68,14 @@ async def test_absolute_body_timeout_and_cancellation_have_started_witnesses(cap
     a, b, _ = original_reads()
     waiting, release = asyncio.Event(), asyncio.Event()
     fixture = scripted_client((HttpStep(a, raw=RawBody((BodyChunk(b'{'),
-                               BodyChunk(b'}', started=waiting, release=release)))), HttpStep(b, {})))
+                               BodyChunk(b'}', started=waiting, release=release)))), HttpStep(b, receipt_for(b))))
     async with fixture as client:
         task = asyncio.create_task(client.execute(a, options=RequestOptions(0.03, cap)))
         await asyncio.wait_for(waiting.wait(), 1)
         with pytest.raises(CalderTimeoutError) as caught:
             await task
         assert caught.value.status == 200 and not release.is_set()
-        assert await client.execute(b) == {}
+        assert await client.execute(b) == receipt_for(b)
     assert fixture.closed
     # Inspect the internal waiter after checking the public outcome.
     assert not release._waiters
@@ -81,7 +86,7 @@ async def test_cancel_same_task_identity_and_tail_abandonment():
     a, b, _ = original_reads()
     started, release = asyncio.Event(), asyncio.Event()
     fixture = scripted_client((HttpStep(a, raw=RawBody((BodyChunk(b'{}'),
-                               BodyChunk(fault="disconnect", started=started, release=release)))), HttpStep(b, {})))
+                               BodyChunk(fault="disconnect", started=started, release=release)))), HttpStep(b, receipt_for(b))))
     async with fixture as client:
         task = asyncio.create_task(client.execute(a))
         await asyncio.wait_for(started.wait(), 1)
@@ -89,7 +94,7 @@ async def test_cancel_same_task_identity_and_tail_abandonment():
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
         assert caught.value.args == ("cancel-at-body",)
-        assert await client.execute(b) == {}
+        assert await client.execute(b) == receipt_for(b)
     assert not release._waiters and fixture.closed
 
 
@@ -105,21 +110,21 @@ async def test_status_and_cap_overflow_never_fetch_later_tail():
             await client.execute(a)
         with pytest.raises(CalderResponseError):
             await client.execute(a, options=RequestOptions(1, 2))
-    assert not unread.is_set() and not tail.is_set() and fixture.closed
+    assert unread.is_set() and not tail.is_set() and fixture.closed
 
 
 @pytest.mark.asyncio
 async def test_raw_cursors_concurrent_completion_not_invocation_order():
     a, b, _ = original_reads()
     started, release = asyncio.Event(), asyncio.Event()
-    fixture = scripted_client((HttpStep(a, raw=RawBody((BodyChunk(b'1', started=started, release=release),))),
-                               HttpStep(b, raw=raw(b'2'))))
+    fixture = scripted_client((HttpStep(a, raw=RawBody((BodyChunk(json.dumps(receipt_for(a, observations={"cycle_number": 1})).encode(), started=started, release=release),))),
+                               HttpStep(b, raw=raw(json.dumps(receipt_for(b, observations={"cycle_number": 2})).encode()))))
     async with fixture as client:
         first = asyncio.create_task(client.execute(a))
         await asyncio.wait_for(started.wait(), 1)
-        assert await client.execute(b) == 2 and not first.done()
+        assert await client.execute(b) == receipt_for(b, observations={"cycle_number": 2}) and not first.done()
         release.set()
-        assert await first == 1
+        assert await first == receipt_for(a, observations={"cycle_number": 1})
     assert [path.split('/')[-1] for _, path in fixture.calls] == ['original-a', 'original-b']
 
 

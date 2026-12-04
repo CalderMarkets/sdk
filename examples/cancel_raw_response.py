@@ -1,4 +1,5 @@
 """Application cancellation at a witnessed body checkpoint, without a retry."""
+from examples.typed_configuration import receipt_for, error_receipt
 import asyncio
 import json
 from calder_markets.testing import BodyChunk, RawBody, HttpStep, scripted_client
@@ -9,9 +10,9 @@ from examples.handle_raw_response import read_available
 async def demonstrate():
     a, b, _ = original_reads()
     waiting, release = asyncio.Event(), asyncio.Event()
-    fixture = scripted_client((HttpStep(a, raw=RawBody((BodyChunk(b'{"amount":'),
-                                BodyChunk(b'"0.0100"}', started=waiting, release=release)))),
-                               HttpStep(b, {})))
+    fixture = scripted_client((HttpStep(a, raw=RawBody((BodyChunk(json.dumps(receipt_for(a)).encode()[:-1]),
+                                BodyChunk(b'}', started=waiting, release=release)))),
+                               HttpStep(b, receipt_for(b))))
     committed = False
     async with fixture as client:
         task = asyncio.create_task(client.execute(a))

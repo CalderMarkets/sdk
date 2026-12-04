@@ -8,6 +8,7 @@ import time
 from typing import Any, Protocol, TypeVar
 
 from .errors import CalderPollingTimeout
+from .types.common import ReadTask
 
 T = TypeVar("T")
 
@@ -79,12 +80,13 @@ async def observe_read(
 
 
 class RetainedReader(Protocol):
-    async def read(self, account_id: str, request_key: str) -> Any: ...
+    async def read(self, account_id: str, task: ReadTask, request_key: str) -> Any: ...
 
 
 async def wait_for_request(
     client: RetainedReader,
     account_id: str,
+    task: ReadTask,
     request_key: str,
     *,
     terminal_states: Collection[str],
@@ -93,6 +95,8 @@ async def wait_for_request(
     interval: float = 1.0,
 ) -> Any:
     """Observe an original request key with explicit caller-selected labels."""
+    from .preparation import prepare_operation
+    prepare_operation("read_request", path_parameters={"account_id": account_id, "task": task, "request_key": request_key})
     _positive(timeout, "observation timeout")
     _positive(interval, "read interval")
     if isinstance(terminal_states, str):
@@ -103,7 +107,8 @@ async def wait_for_request(
     if not callable(status):
         raise TypeError("A caller-supplied status selector is required")
     return await observe_read(
-        lambda: client.read(account_id, request_key),
+        lambda: client.read(account_id, task, request_key),
         done=lambda result: status(result) in selected,
         timeout=timeout, interval=interval,
     )
+

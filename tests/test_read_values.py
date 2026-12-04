@@ -1,4 +1,5 @@
 """Scalar addressing and native-monitor lifecycle scenarios; no server schema."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 import asyncio
 import inspect
 import time
@@ -80,14 +81,14 @@ def test_scalar_only_and_encoded_budgets(data, pointers, limits):
 @pytest.mark.asyncio
 async def test_first_missing_suppression_terminal_once_and_project_before_predicate():
     a, _, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {}), HttpStep(a, {}), HttpStep(a, {})))
+    fixture = scripted_client((HttpStep(a, receipt_for(a)), HttpStep(a, receipt_for(a)), HttpStep(a, receipt_for(a))))
     predicates = []
     def done(index, result):
         predicates.append(index)
-        result.data["value"] = "predicate mutation"
+        result.data["references"]["action_id"] = "predicate mutation"
         return len(predicates) == 3
     async with fixture as client:
-        async with observe_read_values(client, (a,), pointers=("/value",), done=done,
+        async with observe_read_values(client, (a,), pointers=("/references/action_id",), done=done,
                                        interval=0.001, concurrency=1, timeout=1, max_samples=5,
                                        max_value_bytes=32, max_total_bytes=64) as events:
             observed = [event async for event in events]
@@ -101,10 +102,10 @@ async def test_first_missing_suppression_terminal_once_and_project_before_predic
 @pytest.mark.asyncio
 async def test_encoded_change_duplicate_input_position_and_error_retirement():
     a, b, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {"x": False}), HttpStep(a, {"x": 0}),
+    fixture = scripted_client((HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": "0"}})), HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": 0}})),
                                HttpStep(b, {}, status_code=403)))
     async with fixture as client:
-        async with observe_read_values(client, (a, a, b), pointers=("/x",), done=lambda *_: True,
+        async with observe_read_values(client, (a, a, b), pointers=("/observations/accounting/pnl_quote",), done=lambda *_: True,
                                        interval=1, concurrency=1, timeout=1, max_samples=4,
                                        max_value_bytes=32, max_total_bytes=64) as events:
             observed = [event async for event in events]
@@ -117,11 +118,11 @@ async def test_encoded_change_duplicate_input_position_and_error_retirement():
 @pytest.mark.asyncio
 async def test_projection_failure_skips_done_and_borrowed_client_survives():
     a, b, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {"x": {}}), HttpStep(b, {})))
+    fixture = scripted_client((HttpStep(a, receipt_for(a, observations={"accounting": {}})), HttpStep(b, receipt_for(b))))
     def forbidden(*_):
         raise AssertionError("Projection failed before predicate")
     async with fixture as client:
-        async with observe_read_values(client, (a,), pointers=("/x",), done=forbidden,
+        async with observe_read_values(client, (a,), pointers=("/observations/accounting",), done=forbidden,
                                        interval=1, concurrency=1, timeout=1, max_samples=2,
                                        max_value_bytes=32, max_total_bytes=64) as events:
             event = await anext(events)
@@ -129,14 +130,14 @@ async def test_projection_failure_skips_done_and_borrowed_client_survives():
             assert not event.terminal and not event.initial and not event.changes
             with pytest.raises(StopAsyncIteration):
                 await anext(events)
-        assert await client.execute(b) == {}
+        assert await client.execute(b) == receipt_for(b)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["awaitable", "non_bool", "primary"])
 async def test_predicate_faults_cleanup(kind):
     a, _, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {"x": 1}),))
+    fixture = scripted_client((HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": 1}})),))
     returned = []
     primary = RuntimeError("application")
     async def accidental():
@@ -149,7 +150,7 @@ async def test_predicate_faults_cleanup(kind):
         returned.append(accidental())
         return returned[-1]
     async with fixture as client:
-        async with observe_read_values(client, (a,), pointers=("/x",), done=done, interval=1,
+        async with observe_read_values(client, (a,), pointers=("/observations/accounting/pnl_quote",), done=done, interval=1,
                                        concurrency=1, timeout=1, max_samples=2,
                                        max_value_bytes=32, max_total_bytes=64) as events:
             with pytest.raises(RuntimeError if kind == "primary" else TypeError) as caught:
@@ -163,13 +164,13 @@ def test_sync_entry_charges_pause_without_send_and_context_close_before_demand()
     a, _, _ = original_reads()
     owner = scripted_sync_client()
     with owner as client:
-        with client.observe_read_values((a,), pointers=("/x",), done=lambda *_: True, interval=1,
+        with client.observe_read_values((a,), pointers=("/observations/accounting/pnl_quote",), done=lambda *_: True, interval=1,
                                         concurrency=1, timeout=0.01, max_samples=1,
                                         max_value_bytes=32, max_total_bytes=64) as events:
             time.sleep(0.03)
             with pytest.raises(CalderPollingTimeout):
                 next(events)
-        with client.observe_read_values((), pointers=("/x",), done=lambda *_: True, interval=1,
+        with client.observe_read_values((), pointers=("/observations/accounting/pnl_quote",), done=lambda *_: True, interval=1,
                                         concurrency=1, timeout=1, max_samples=1,
                                         max_value_bytes=32, max_total_bytes=64):
             pass
@@ -179,9 +180,9 @@ def test_sync_entry_charges_pause_without_send_and_context_close_before_demand()
 @pytest.mark.asyncio
 async def test_suppressed_samples_still_use_global_cap_and_empty_has_no_sends():
     a, _, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {"x": 1}), HttpStep(a, {"x": 1})))
+    fixture = scripted_client((HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": 1}})), HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": 1}}))))
     async with fixture as client:
-        async with observe_read_values(client, (a,), pointers=("/x",), done=lambda *_: False,
+        async with observe_read_values(client, (a,), pointers=("/observations/accounting/pnl_quote",), done=lambda *_: False,
                                        interval=0.001, concurrency=1, timeout=1, max_samples=2,
                                        max_value_bytes=32, max_total_bytes=64) as events:
             observed = [event async for event in events]
@@ -191,19 +192,19 @@ async def test_suppressed_samples_still_use_global_cap_and_empty_has_no_sends():
 @pytest.mark.asyncio
 async def test_c02_all_scalar_transitions_and_c03_duplicate_position_history():
     a, _, _ = original_reads()
-    payloads = ({}, {'x': None}, {'x': True}, {'x': 1}, {'x': 1.0}, {'x': '1'})
+    payloads = (receipt_for(a), receipt_for(a, observations={'accounting': {'pnl_quote': None}}), receipt_for(a, observations={'accounting': {'pnl_quote': 1}}), receipt_for(a, observations={'accounting': {'pnl_quote': 1.0}}), receipt_for(a, observations={'accounting': {'pnl_quote': '1'}}))
     fixture = scripted_client(tuple(HttpStep(a, item) for item in payloads))
     async with fixture as client:
-        async with observe_read_values(client, (a,), pointers=('/x',), done=lambda *_: False,
-                                       interval=0.001, concurrency=1, timeout=1, max_samples=6,
+        async with observe_read_values(client, (a,), pointers=('/observations/accounting/pnl_quote',), done=lambda *_: False,
+                                       interval=0.001, concurrency=1, timeout=1, max_samples=5,
                                        max_value_bytes=32, max_total_bytes=64) as events:
             emitted = [event async for event in events]
-    assert len(emitted) == 6 and [e.number for e in emitted] == list(range(1, 7))
-    assert len({e.changes[0].after for e in emitted}) == 6
-    fixture = scripted_client((HttpStep(a, {'x': 1}), HttpStep(a, {'x': 1}),
-                               HttpStep(a, {'x': 2}), HttpStep(a, {'x': 1})))
+    assert len(emitted) == 5 and [e.number for e in emitted] == list(range(1, 6))
+    assert len({e.changes[0].after for e in emitted}) == 5
+    fixture = scripted_client((HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": 1}})), HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": 1}})),
+                               HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": 2}})), HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": 1}}))))
     async with fixture as client:
-        async with observe_read_values(client, (a, a), pointers=('/x',), done=lambda *_: False,
+        async with observe_read_values(client, (a, a), pointers=('/observations/accounting/pnl_quote',), done=lambda *_: False,
                                        interval=0.001, concurrency=1, timeout=1, max_samples=4,
                                        max_value_bytes=32, max_total_bytes=64) as events:
             emitted = [event async for event in events]
@@ -215,9 +216,9 @@ async def test_c06_remote_failure_retired_then_group_deadline():
     a, b, _ = original_reads()
     started, release = asyncio.Event(), asyncio.Event()
     fixture = scripted_client((HttpStep(a, {}, status_code=403),
-                               HttpStep(b, {}, started=started, release=release)))
+                               HttpStep(b, receipt_for(b), started=started, release=release)))
     async with fixture as client:
-        async with observe_read_values(client, (a, b), pointers=('/x',), done=lambda *_: False,
+        async with observe_read_values(client, (a, b), pointers=('/observations/accounting/pnl_quote',), done=lambda *_: False,
                                        interval=0.001, concurrency=1, timeout=0.03, max_samples=4,
                                        max_value_bytes=32, max_total_bytes=64) as events:
             first = await anext(events)
@@ -232,9 +233,9 @@ async def test_c06_remote_failure_retired_then_group_deadline():
 async def test_c09_external_cancel_demand_drained_borrowed_client_retained():
     a, b, _ = original_reads()
     started, release = asyncio.Event(), asyncio.Event()
-    fixture = scripted_client((HttpStep(a, {}, started=started, release=release), HttpStep(b, {})))
+    fixture = scripted_client((HttpStep(a, receipt_for(a), started=started, release=release), HttpStep(b, receipt_for(b))))
     async with fixture as client:
-        async with observe_read_values(client, (a,), pointers=('/x',), done=lambda *_: False,
+        async with observe_read_values(client, (a,), pointers=('/observations/accounting/pnl_quote',), done=lambda *_: False,
                                        interval=1, concurrency=1, timeout=1, max_samples=2,
                                        max_value_bytes=32, max_total_bytes=64) as events:
             task = asyncio.create_task(anext(events))
@@ -243,16 +244,16 @@ async def test_c09_external_cancel_demand_drained_borrowed_client_retained():
             with pytest.raises(asyncio.CancelledError) as caught:
                 await task
             assert caught.value.args == ('value-demand',)
-        assert await client.execute(b) == {}
+        assert await client.execute(b) == receipt_for(b)
     assert fixture.closed and not release._waiters
 
 
 @pytest.mark.asyncio
 async def test_c09_paused_consumer_not_canceled_late_demand_rejected():
     a, _, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {'x': 1}),))
+    fixture = scripted_client((HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": 1}})),))
     async with fixture as client:
-        async with observe_read_values(client, (a,), pointers=('/x',), done=lambda *_: False,
+        async with observe_read_values(client, (a,), pointers=('/observations/accounting/pnl_quote',), done=lambda *_: False,
                                        interval=1, concurrency=1, timeout=0.02, max_samples=2,
                                        max_value_bytes=32, max_total_bytes=64) as events:
             assert (await anext(events)).initial
@@ -265,8 +266,8 @@ async def test_c09_paused_consumer_not_canceled_late_demand_rejected():
 
 def test_result_type_and_invalid_json_scalar_safe_failure():
     with pytest.raises(TypeError):
-        select_read_values({}, ('/x',), max_value_bytes=32, max_total_bytes=64)
+        select_read_values({}, ('/observations/accounting/pnl_quote',), max_value_bytes=32, max_total_bytes=64)
     result = ExecutionResult({}, 200, 0)
-    object.__setattr__(result, 'data', {'x': float('inf')})
+    object.__setattr__(result, 'data', {'observations': {'accounting': {'pnl_quote': float('inf')}}})
     with pytest.raises(ReadValueSelectionError):
-        select_read_values(result, ('/x',), max_value_bytes=32, max_total_bytes=64)
+        select_read_values(result, ('/observations/accounting/pnl_quote',), max_value_bytes=32, max_total_bytes=64)

@@ -8,11 +8,10 @@ from calder_markets import (CalderPollingTimeout, CalderSyncClient, ExecutionRes
 
 
 def prepare_originals(account, common, timed, *, connection=False):
-    operations = [prepare_operation(operation, path_parameters={"account_id": account, "request_key": key})
-                  for operation, key in (("read_v1_accounts__account_id__requests__request_key__get", common),
-                                         ("read_timed_v1_accounts__account_id__timed_execution__request_key__get", timed))]
+    operations = [prepare_operation("read_request", path_parameters={"account_id": account, "task": task, "request_key": key})
+                  for task, key in (("ordinary_order", common), ("timed", timed))]
     if connection:
-        operations.append(prepare_operation("agent_connection_check_v1_accounts__account_id__connection_check_get",
+        operations.append(prepare_operation("check_connection",
                                             path_parameters={"account_id": account}))
     return tuple(operations)
 

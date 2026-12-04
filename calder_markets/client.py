@@ -8,7 +8,9 @@ from .options import RequestOptions
 from .diagnostics import ExecutionResult
 from .types.common import JSONValue
 
-from .types import LimitTWAPRequest
+from .types import PolicyTimed, ReadTask, StopTask, StreamTask, RecoveryOperation
+from .parsing import parse_operation_response
+from .types.responses import RequestSnapshot, RecoveryResponse, ConnectionResponse
 
 from .errors import CalderClientError, CalderTransportError
 from .resources.orders import OrdersResource
@@ -81,33 +83,48 @@ class CalderClient:
         selected = options if options is not None else RequestOptions()
         parts = _execution_parts(prepared)
         path = parts["path"]
-        return await self._ready().request_with_info(parts["method"], path, parts.get("body"), selected)
+        result = await self._ready().request_with_info(parts["method"], path, parts.get("body"), selected)
+        envelope = __import__("json").loads(prepared._payload)
+        paths, body = envelope["path_parameters"], parts.get("body") or {}
+        task = "timed" if prepared.operation_id == "start_timed" else paths.get("task")
+        from .errors import CalderParseError
+        try:
+            parsed = parse_operation_response(result.data, prepared.operation_id, account_id=paths["account_id"],
+                                              task=task, request_key=paths.get("request_key", body.get("request_key")),
+                                              receipt_id=body.get("receipt_id"))
+        except CalderParseError as failure:
+            failure.status = result.status_code
+            failure.elapsed_seconds = result.elapsed_seconds
+            raise failure from None
+        return ExecutionResult(parsed, result.status_code, result.elapsed_seconds)
 
-    async def stream(self, account_id: str, request_key: str) -> RequestStream:
+    async def stream(self, account_id: str, task: StreamTask, request_key: str) -> RequestStream:
         router = self._ready()
-        path = f"/v1/accounts/{_segment(account_id, 256)}/requests/{_segment(request_key)}/stream"
-        return RequestStream(await router.connect_stream(path))
+        if task not in ("ordinary_order", "market_making"):
+            raise ValueError("Explicit supported stream task required")
+        path = f"/v4/accounts/{_segment(account_id, 256)}/requests/{task}/{_segment(request_key)}/stream"
+        return RequestStream(await router.connect_stream(path), account_id=account_id, task=task, request_key=request_key)
 
 
-    async def read(self, account_id: str, request_key: str) -> Any:
-        return await self._orders.read(account_id, request_key)
+    async def read(self, account_id: str, task: ReadTask, request_key: str) -> RequestSnapshot:
+        return await self._orders.read(account_id, task, request_key)
 
-    async def submit_timed(self, account_id: str, request_key: str, config: LimitTWAPRequest | dict[str, Any]) -> Any:
+    async def submit_timed(self, account_id: str, request_key: str, config: PolicyTimed | dict[str, Any]) -> RequestSnapshot:
         return await self._orders.submit_timed(account_id, request_key, config)
 
-    async def read_timed(self, account_id: str, request_key: str) -> Any:
+    async def read_timed(self, account_id: str, request_key: str) -> RequestSnapshot:
         return await self._orders.read_timed(account_id, request_key)
 
-    async def stop_timed(self, account_id: str, request_key: str) -> Any:
+    async def stop_timed(self, account_id: str, request_key: str) -> RequestSnapshot:
         return await self._orders.stop_timed(account_id, request_key)
 
 
-    async def stop(self, account_id: str, request_key: str) -> Any:
-        return await self._orders.stop(account_id, request_key)
+    async def stop(self, account_id: str, task: StopTask, request_key: str) -> RequestSnapshot:
+        return await self._orders.stop(account_id, task, request_key)
 
-    async def recovery(self, account_id: str, request_key: str, operation: str, receipt_id: str) -> Any:
+    async def recovery(self, account_id: str, request_key: str, operation: RecoveryOperation, receipt_id: str) -> RecoveryResponse:
         return await self._orders.recovery(account_id, request_key, operation, receipt_id)
 
 
-    async def connection_check(self, account_id: str) -> Any:
+    async def connection_check(self, account_id: str) -> ConnectionResponse:
         return await self._state.connection_check(account_id)

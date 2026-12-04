@@ -1,4 +1,5 @@
 """Intermediate observations, pressure and explicit caller retirement policy."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 import asyncio
 import inspect
 
@@ -17,19 +18,19 @@ async def test_terminal_error_and_continuing_sibling_are_all_delivered():
     assert [(x["index"], x["number"], x["error"]) for x in samples] == [
         (0, 1, False), (1, 1, True), (0, 2, False),
     ]
-    assert samples[-1]["data"]["example_done"] is True
+    assert samples[-1]["data"]["worker"]["state"] == "completed"
     assert await stop_early() == {"first": 0, "closed": True}
 
 
 @pytest.mark.asyncio
 async def test_rotating_admission_with_more_inputs_than_slots():
     from calder_markets import prepare_operation
-    inputs = tuple(prepare_operation("read_v1_accounts__account_id__requests__request_key__get",
-                                    path_parameters={"account_id": "a", "request_key": str(i)}) for i in range(4))
-    fixture = scripted_client(tuple(HttpStep(op, {"round": 1}) for op in inputs) +
-                              tuple(HttpStep(op, {"round": 2}) for op in inputs))
+    inputs = tuple(prepare_operation("read_request",
+                                    path_parameters={**{"account_id": "a", "request_key": str(i)}, "task": "ordinary_order"}) for i in range(4))
+    fixture = scripted_client(tuple(HttpStep(op, receipt_for(op, observations={"cycle_number": 1})) for op in inputs) +
+                              tuple(HttpStep(op, receipt_for(op, observations={"cycle_number": 2})) for op in inputs))
     async with fixture as client:
-        async with monitor_reads(client, inputs, done=lambda i, r: r.data["round"] == 2,
+        async with monitor_reads(client, inputs, done=lambda i, r: r.data["observations"]["cycle_number"] == 2,
                                  interval=0.001, concurrency=1, timeout=2, max_samples=8) as samples:
             values = [sample async for sample in samples]
         assert [v.outcome.index for v in values] == [0, 1, 2, 3, 0, 1, 2, 3]
@@ -40,7 +41,7 @@ async def test_rotating_admission_with_more_inputs_than_slots():
 async def test_paused_body_is_not_canceled_and_late_queued_success_is_rejected():
     a, b, _ = original_reads()
     sb = asyncio.Event()
-    fixture = scripted_client((HttpStep(a, {}), HttpStep(b, {}, started=sb)))
+    fixture = scripted_client((HttpStep(a, receipt_for(a)), HttpStep(b, receipt_for(b), started=sb)))
     async with fixture as client:
         async with monitor_reads(client, (a, b), done=lambda *_: True, interval=1,
                                  concurrency=2, timeout=0.03, max_samples=3) as samples:
@@ -59,7 +60,7 @@ async def test_paused_body_is_not_canceled_and_late_queued_success_is_rejected()
 async def test_known_exhaustion_and_cap_win_on_late_resumption():
     a, _, _ = original_reads()
     for terminal in (True, False):
-        fixture = scripted_client((HttpStep(a, {}),))
+        fixture = scripted_client((HttpStep(a, receipt_for(a)),))
         async with fixture as client:
             async with monitor_reads(client, (a,), done=lambda *_: terminal, interval=1,
                                      concurrency=1, timeout=0.02, max_samples=1) as samples:
@@ -75,8 +76,8 @@ async def test_predicate_programmer_error_drains_inflight_sibling():
     a, b, _ = original_reads()
     sa, sb = asyncio.Event(), asyncio.Event()
     ra = asyncio.Event()
-    fixture = scripted_client((HttpStep(a, {}, started=sa, release=ra),
-                               HttpStep(b, {}, started=sb, release=asyncio.Event())))
+    fixture = scripted_client((HttpStep(a, receipt_for(a), started=sa, release=ra),
+                               HttpStep(b, receipt_for(b), started=sb, release=asyncio.Event())))
     primary = RuntimeError("caller policy")
     def fail(*args):
         raise primary
@@ -104,7 +105,7 @@ async def test_async_or_truthy_non_bool_predicates_reject_and_close_coroutine():
         coroutines.append(result)
         return result
     for predicate in (create, lambda *_: 1):
-        async with scripted_client((HttpStep(a, {}),)) as client:
+        async with scripted_client((HttpStep(a, receipt_for(a)),)) as client:
             async with monitor_reads(client, (a,), done=predicate, interval=1, concurrency=1,
                                      timeout=1, max_samples=1) as samples:
                 with pytest.raises(TypeError):
@@ -115,7 +116,7 @@ async def test_async_or_truthy_non_bool_predicates_reject_and_close_coroutine():
 @pytest.mark.asyncio
 async def test_no_rearm_behind_paused_consumer_and_context_is_single_use():
     a, _, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {}),))
+    fixture = scripted_client((HttpStep(a, receipt_for(a)),))
     async with fixture as client:
         context = monitor_reads(client, (a,), done=lambda *_: False, interval=0.001,
                                 concurrency=1, timeout=1, max_samples=20)
@@ -166,7 +167,7 @@ async def test_deadline_starts_on_context_entry_before_first_demand():
 async def test_context_exit_cancels_and_drains_outstanding_demand():
     a, _, _ = original_reads()
     started, release = asyncio.Event(), asyncio.Event()
-    fixture = scripted_client((HttpStep(a, {}, started=started, release=release),))
+    fixture = scripted_client((HttpStep(a, receipt_for(a), started=started, release=release),))
     async with fixture as client:
         async with monitor_reads(client, (a,), done=lambda *_: False, interval=1,
                                  concurrency=1, timeout=2, max_samples=3) as samples:

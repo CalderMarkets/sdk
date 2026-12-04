@@ -1,4 +1,5 @@
 """Sync adapters run the same installed async owners, not a second engine."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 import asyncio
 from contextlib import contextmanager
 import inspect
@@ -11,7 +12,10 @@ import pytest
 from calder_markets import CalderPollingTimeout, CalderSyncClient
 from calder_markets.testing import CommonStreamScript, HttpStep, StreamFrame, scripted_client
 from examples.collect_originals import original_reads
-from examples.group_common_streams import frame
+from examples.group_common_streams import frame as example_frame
+
+def frame(key):
+    return example_frame(key, account="acct")
 
 
 @contextmanager
@@ -30,10 +34,10 @@ def sync_fixture(fixture):
 
 def test_sync_finite_uses_same_owner_and_order():
     a, b, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, 1), HttpStep(b, 2)))
+    fixture = scripted_client((HttpStep(a, receipt_for(a, observations={"cycle_number": 1})), HttpStep(b, receipt_for(b, observations={"cycle_number": 2}))))
     with sync_fixture(fixture) as client:
         values = client.collect_reads((a, b), concurrency=1, timeout=1)
-        assert [v.value.data for v in values] == [1, 2]
+        assert [v.value.data["observations"]["cycle_number"] for v in values] == [1, 2]
         assert not client._busy
         with pytest.raises(RuntimeError):
             asyncio.get_running_loop()
@@ -41,7 +45,7 @@ def test_sync_finite_uses_same_owner_and_order():
 
 def test_sync_done_runs_inside_busy_loop_reentry_rejected_and_terminal_delivered():
     a, _, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {}),))
+    fixture = scripted_client((HttpStep(a, receipt_for(a)),))
     with sync_fixture(fixture) as client:
         seen = []
         def done(index, result):
@@ -65,7 +69,7 @@ def test_sync_done_runs_inside_busy_loop_reentry_rejected_and_terminal_delivered
 @pytest.mark.parametrize("kind", ["awaitable", "non_bool", "failure"])
 def test_sync_predicate_rejection_closes_owned_work_and_coroutines(kind):
     a, b, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {}), HttpStep(b, {})))
+    fixture = scripted_client((HttpStep(a, receipt_for(a)), HttpStep(b, receipt_for(b))))
     returned = []
     primary = RuntimeError("predicate")
     async def accidental():
@@ -91,11 +95,11 @@ def test_sync_predicate_rejection_closes_owned_work_and_coroutines(kind):
 
 def test_sync_group_break_closes_both_and_paused_deadline_is_absolute():
     fixture = scripted_client(common_streams=(
-        CommonStreamScript("acct", "a", (StreamFrame("text", frame("a")),)),
-        CommonStreamScript("acct", "b", (StreamFrame("text", frame("b")),)),
+        CommonStreamScript("acct", "ordinary_order", "a", (StreamFrame("text", frame("a")),)),
+        CommonStreamScript("acct", "ordinary_order", "b", (StreamFrame("text", frame("b")),)),
     ))
     with sync_fixture(fixture) as client:
-        with client.group_request_snapshots((("acct", "a"), ("acct", "b")), timeout=0.02,
+        with client.group_request_snapshots((("acct", "ordinary_order", "a"), ("acct", "ordinary_order", "b")), timeout=0.02,
                                              max_snapshots=3, failure_policy="isolate") as events:
             assert next(events).index == 0
             time.sleep(0.04)
@@ -107,11 +111,11 @@ def test_sync_group_break_closes_both_and_paused_deadline_is_absolute():
 
 def test_sync_group_explicit_break_and_wrong_thread_rejection():
     fixture = scripted_client(common_streams=(
-        CommonStreamScript("acct", "a", (StreamFrame("text", frame("a")),)),
-        CommonStreamScript("acct", "b", (StreamFrame("text", frame("b")),)),
+        CommonStreamScript("acct", "ordinary_order", "a", (StreamFrame("text", frame("a")),)),
+        CommonStreamScript("acct", "ordinary_order", "b", (StreamFrame("text", frame("b")),)),
     ))
     with sync_fixture(fixture) as client:
-        with client.group_request_snapshots((("acct", "a"), ("acct", "b")), timeout=1,
+        with client.group_request_snapshots((("acct", "ordinary_order", "a"), ("acct", "ordinary_order", "b")), timeout=1,
                                              max_snapshots=3, failure_policy="isolate") as events:
             for _ in events:
                 break
@@ -149,9 +153,9 @@ def test_sync_context_entry_counts_time_before_first_demand_without_send():
 def test_selected_value_adapter_retains_existing_internal_sync_seam():
     # Constructor-seam check; installed public-factory checks run separately.
     a, _, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {"x": 1}),))
+    fixture = scripted_client((HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": 1}})),))
     with sync_fixture(fixture) as client:
-        with client.observe_read_values((a,), pointers=("/x",), done=lambda *_: True,
+        with client.observe_read_values((a,), pointers=("/observations/accounting/pnl_quote",), done=lambda *_: True,
                                         interval=1, concurrency=1, timeout=1, max_samples=1,
                                         max_value_bytes=32, max_total_bytes=64) as events:
             assert next(events).changes[0].after.value == 1

@@ -1,4 +1,6 @@
 """Public flat methods, context ownership and legacy dictionary compatibility."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
+import json
 import asyncio
 import inspect
 
@@ -15,20 +17,20 @@ async def test_read_status_stream_is_one_owned_journey(client, sessions):
     async with client as opened:
         assert opened is client
         session = sessions[0]
-        retained = {"request_key": "kept-7", "status": "retained", "amount": "0.1000"}
+        retained = request_receipt("acct.1", "ordinary_order", "kept-7", quantity="0.1000")
         session.replies.append(Reply(retained))
-        connection = StreamConnection([text_frame('{"sequence":7,"status":"observed"}')])
+        connection = StreamConnection([text_frame(json.dumps(stream_receipt("acct.1", "ordinary_order", "kept-7")))])
         session.connections.append(connection)
-        readback = await client.read("acct.1", "kept-7")
-        assert readback is retained
-        async with await client.stream("acct.1", "kept-7") as stream:
-            assert await stream.receive() == {"sequence": 7, "status": "observed"}
+        readback = await client.read("acct.1", "ordinary_order", "kept-7")
+        assert readback == retained and readback is not retained
+        async with await client.stream("acct.1", "ordinary_order", "kept-7") as stream:
+            assert await stream.receive() == stream_receipt("acct.1", "ordinary_order", "kept-7")
         assert connection.close_count == 1
         assert [(r.method, r.url, r.body) for r in session.sent] == [
-            ("GET", "https://scoped.invalid/v1/accounts/acct.1/requests/kept-7", None)
+            ("GET", "https://scoped.invalid/v4/accounts/acct.1/requests/ordinary_order/kept-7", None)
         ]
         assert session.sockets == [(
-            "wss://scoped.invalid/v1/accounts/acct.1/requests/kept-7/stream",
+            "wss://scoped.invalid/v4/accounts/acct.1/requests/ordinary_order/kept-7/stream",
             2**20, {"Authorization": "Bearer synthetic-bearer"},
         )]
     assert session.closed
@@ -50,23 +52,23 @@ async def test_open_twice_does_not_replace_session(client, sessions):
 async def test_close_is_idempotent_and_reopen_uses_new_session(client, sessions):
     await client.close()
     async with client:
-        sessions[0].replies.append(Reply({"epoch": 1}))
-        assert await client.read("acct", "request") == {"epoch": 1}
+        sessions[0].replies.append(Reply(request_receipt("acct", "ordinary_order", "request", quantity="1.0000")))
+        assert await client.read("acct", "ordinary_order", "request") == request_receipt("acct", "ordinary_order", "request", quantity="1.0000")
         await client.close()
         await client.close()
         with pytest.raises(RuntimeError):
-            await client.read("acct", "request")
+            await client.read("acct", "ordinary_order", "request")
     assert sessions[0].close_count == 1
     async with client:
-        sessions[1].replies.append(Reply({"epoch": 2}))
-        assert await client.read("acct", "request") == {"epoch": 2}
+        sessions[1].replies.append(Reply(request_receipt("acct", "ordinary_order", "request", quantity="2.0000")))
+        assert await client.read("acct", "ordinary_order", "request") == request_receipt("acct", "ordinary_order", "request", quantity="2.0000")
     assert len(sessions) == 2
     assert sessions[1].close_count == 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name,args", [
-    ("read", ("acct", "request")), ("stream", ("acct", "request")),
+    ("read", ("acct", "ordinary_order", "request")), ("stream", ("acct", "ordinary_order", "request")),
     ("connection_check", ("acct",)),
     ("submit_timed", ("acct", "request", timed_configuration())),
 ])
@@ -109,14 +111,14 @@ def test_default_and_keyword_only_constructor_shape():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", [None, [], [None, False], "opaque", 42, False])
-async def test_successful_json_is_not_forced_into_dict_or_model(client, sessions, value):
+async def test_scalar_success_is_rejected_without_replay(client, sessions, value):
+    from calder_markets import CalderResponseError
     async with client:
         response = Reply(value)
         sessions[0].replies.append(response)
-        result = await client.read("acct", "original")
-        assert result is value
-        assert response.json_reads == 1
-        assert len(sessions[0].sent) == 1
+        with pytest.raises(CalderResponseError):
+            await client.read("acct", "ordinary_order", "original")
+        assert response.closed and len(sessions[0].sent) == 1
 
 
 @pytest.mark.asyncio
@@ -124,12 +126,12 @@ async def test_two_clients_keep_origin_bearer_and_session_separate(sessions):
     first = CalderClient("https://first.invalid/", "synthetic-first")
     second = CalderClient("https://second.invalid", "synthetic-second")
     async with first, second:
-        sessions[0].replies.append(Reply({"origin": "first"}))
-        sessions[1].replies.append(Reply({"origin": "second"}))
-        assert await first.read("acct", "original") == {"origin": "first"}
-        assert await second.read("acct", "original") == {"origin": "second"}
-        assert sessions[0].sent[0].url == "https://first.invalid/v1/accounts/acct/requests/original"
-        assert sessions[1].sent[0].url == "https://second.invalid/v1/accounts/acct/requests/original"
+        sessions[0].replies.append(Reply(request_receipt("acct", "ordinary_order", "original")))
+        sessions[1].replies.append(Reply(request_receipt("acct", "ordinary_order", "original")))
+        assert await first.read("acct", "ordinary_order", "original") == request_receipt("acct", "ordinary_order", "original")
+        assert await second.read("acct", "ordinary_order", "original") == request_receipt("acct", "ordinary_order", "original")
+        assert sessions[0].sent[0].url == "https://first.invalid/v4/accounts/acct/requests/ordinary_order/original"
+        assert sessions[1].sent[0].url == "https://second.invalid/v4/accounts/acct/requests/ordinary_order/original"
         assert sessions[0].sent[0].headers == {"Authorization": "Bearer synthetic-first"}
         assert sessions[1].sent[0].headers == {"Authorization": "Bearer synthetic-second"}
     assert all(s.closed and s.close_count == 1 for s in sessions)
@@ -139,14 +141,14 @@ async def test_two_clients_keep_origin_bearer_and_session_separate(sessions):
 async def test_explicit_read_after_uncertain_write_uses_same_original_reference(client, sessions):
     async with client:
         session = sessions[0]
-        session.replies.extend([ConnectionResetError(), Reply({"retained": "caller-original"})])
+        session.replies.extend([ConnectionResetError(), Reply(request_receipt("acct", "timed", "caller-original"))])
         with pytest.raises(CalderClientError):
             await client.submit_timed("acct", "caller-original", timed_configuration())
         assert len(session.sent) == 1
-        assert await client.read_timed("acct", "caller-original") == {"retained": "caller-original"}
+        assert await client.read_timed("acct", "caller-original") == request_receipt("acct", "timed", "caller-original")
         assert [(s.method, s.url) for s in session.sent] == [
-            ("POST", "https://scoped.invalid/v1/accounts/acct/timed-execution"),
-            ("GET", "https://scoped.invalid/v1/accounts/acct/timed-execution/caller-original"),
+            ("POST", "https://scoped.invalid/v4/accounts/acct/timed-orders"),
+            ("GET", "https://scoped.invalid/v4/accounts/acct/requests/timed/caller-original"),
         ]
         assert session.sent[0].body["request_key"] == "caller-original"
 
@@ -180,7 +182,7 @@ async def test_interrupted_client_close_retains_target_until_explicit_reclose(cl
     await target.started.wait()
     assert client._router is None
     with pytest.raises(RuntimeError):
-        await client.read("acct", "original")
+        await client.read("acct", "ordinary_order", "original")
     with pytest.raises(RuntimeError):
         await client.__aenter__()
     if cancel:

@@ -98,3 +98,5 @@ include examples/cancel_raw_response.py
 include examples/concurrent_original_conversations.py
 include tests/test_testing_sync.py
 include examples/sync_offline_application.py
+include calder_markets/stream.json
+include contracts/stream.json

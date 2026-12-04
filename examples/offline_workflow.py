@@ -1,4 +1,6 @@
 """Synthetic submit/read/stop journey through an isolated real-client fixture."""
+from examples.typed_configuration import stream_receipt
+from examples.typed_configuration import receipt_for, error_receipt
 import asyncio
 import json
 from typing import Any, cast
@@ -11,16 +13,16 @@ from examples.typed_configuration import timed_configuration
 
 def operations():
     account = {"account_id": "example-account"}
-    original = {**account, "request_key": "example-caller-reference"}
+    original = {**account, "task": "timed", "request_key": "example-caller-reference"}
     submit = prepare_operation(
-        "submit_timed_v1_accounts__account_id__timed_execution_post", path_parameters=account,
-        body={"request_key": "example-caller-reference", "config": cast(JSONValue, timed_configuration())},
+        "start_timed", path_parameters=account,
+        body={"request_key": "example-caller-reference", "configuration": cast(JSONValue, timed_configuration())},
     )
     read = prepare_operation(
-        "read_timed_v1_accounts__account_id__timed_execution__request_key__get", path_parameters=original,
+        "read_request", path_parameters={**original, "task": "timed"},
     )
     stop = prepare_operation(
-        "stop_timed_v1_accounts__account_id__timed_execution__request_key__stop_post", path_parameters=original,
+        "stop_request", path_parameters={**original, "task": "timed"},
     )
     return submit, read, stop
 
@@ -28,20 +30,20 @@ def operations():
 async def demonstrate() -> dict[str, Any]:
     submit, read, stop = operations()
     fixture = scripted_client((
-        HttpStep(submit, {"example_only": "submission acknowledged"}),
-        HttpStep(read, {"example_only": "retained configuration", "config": cast(JSONValue, timed_configuration())}),
-        HttpStep(stop, {"example_only": "stop acknowledged"}),
-    ), (CommonStreamScript("example-account", "example-caller-reference", (
-        StreamFrame("text", '{"observation":"synthetic"}'),
+        HttpStep(submit, receipt_for(submit)),
+        HttpStep(read, receipt_for(read)),
+        HttpStep(stop, receipt_for(stop)),
+    ), (CommonStreamScript("example-account", "ordinary_order", "example-stream-original", (
+        StreamFrame("text", json.dumps(stream_receipt("example-account", "ordinary_order", "example-stream-original"))),
     )),))
     async with fixture as client:
         reviewed = submit.render()
-        if reviewed["body"]["config"]["amount"] != "0.1000":
+        if reviewed["body"]["configuration"]["quantity"] != "0.1000":
             raise AssertionError("Reviewed decimal bytes changed")
         created = await client.execute(submit)
         retained = await client.read_timed("example-account", "example-caller-reference")
         # This is the generic common stream, independent of timed reconciliation.
-        async with await client.stream("example-account", "example-caller-reference") as stream:
+        async with await client.stream("example-account", "ordinary_order", "example-stream-original") as stream:
             observed = await stream.receive()
         stopped = await client.stop_timed("example-account", "example-caller-reference")
     if not fixture.closed:
@@ -55,7 +57,7 @@ async def demonstrate_uncertain() -> dict[str, Any]:
     submit, read, _ = operations()
     fixture = scripted_client((
         HttpStep(submit, fault="disconnect"),
-        HttpStep(read, {"example_only": "caller-selected retained read"}),
+        HttpStep(read, receipt_for(read)),
     ))
     async with fixture as client:
         try:

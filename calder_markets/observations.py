@@ -9,21 +9,21 @@ from .snapshots import SnapshotReader, iter_request_snapshots
 from .serialization import segment
 from .traversal import _positive_count
 from .polling import _Deadline
-from .types.common import JSONValue
-from .types.responses import RequestSnapshot
+from .types.common import JSONValue, StreamTask
+from .types.responses import StreamTaskResponse
 
 if TYPE_CHECKING:
     from .client import CalderClient
 
 SnapshotField: TypeAlias = Literal[
-    "state", "outcome", "reconciliation", "executor", "order_intents", "policy",
-    "controller", "coordinator_state", "risk_released", "source", "plan",
+    "submission", "intent", "worker", "settlement", "stop", "coordination",
+    "observations", "references", "projection_issues",
 ]
-# Only these root paths are defined by RequestSnapshot. Opaque nested objects
+# Only these root paths are defined by StreamTaskResponse. Opaque nested objects
 # can be selected as whole values, not promoted into new wire contracts.
 SnapshotPath: TypeAlias = tuple[SnapshotField]
-_FIELDS = frozenset({"state", "outcome", "reconciliation", "executor", "order_intents",
-                     "policy", "controller", "coordinator_state", "risk_released", "source", "plan"})
+_FIELDS = frozenset({"submission", "intent", "worker", "settlement", "stop", "coordination",
+                     "observations", "references", "projection_issues"})
 
 
 class ObservationLimit(ValueError):
@@ -36,7 +36,7 @@ class ObservationBudget:
     max_bytes: int = 65536
     max_depth: int = 16
     max_nodes: int = 4096
-    max_changes: int = 10
+    max_changes: int = 9
 
     def __post_init__(self) -> None:
         for value, cap in ((self.max_bytes, 2**20), (self.max_depth, 32),
@@ -68,6 +68,8 @@ class FieldChange:
 
 @dataclass(frozen=True, slots=True)
 class RequestChange:
+    account_id: str
+    task: StreamTask
     request_key: str
     sample_index: int
     initial: bool
@@ -87,8 +89,12 @@ def _paths(paths: Sequence[SnapshotPath]) -> tuple[SnapshotPath, ...]:
 
 
 class _Changes:
-    def __init__(self, request_key: str, paths: Sequence[SnapshotPath], budget: ObservationBudget):
+    def __init__(self, account_id: str, task: StreamTask, request_key: str, paths: Sequence[SnapshotPath], budget: ObservationBudget):
+        segment(account_id, 256)
         segment(request_key)
+        if task not in ("ordinary_order", "market_making"):
+            raise ValueError("Explicit supported stream task required")
+        self.account_id, self.task = account_id, task
         if type(budget) is not ObservationBudget:
             raise TypeError("ObservationBudget required")
         self.request_key = request_key
@@ -97,7 +103,7 @@ class _Changes:
         self.previous: tuple[ObservedValue, ...] | None = None
         self.index = 0
 
-    def project(self, snapshot: RequestSnapshot) -> tuple[ObservedValue, ...]:
+    def project(self, snapshot: StreamTaskResponse) -> tuple[ObservedValue, ...]:
         retained = 0
         nodes = 0
 
@@ -137,8 +143,8 @@ class _Changes:
             values.append(ObservedValue(present, encoded if present else b""))
         return tuple(values)
 
-    def observe(self, snapshot: RequestSnapshot) -> RequestChange | None:
-        _correlate_snapshot(snapshot, self.request_key)
+    def observe(self, snapshot: StreamTaskResponse) -> RequestChange | None:
+        _correlate_snapshot(snapshot, self.account_id, self.task, self.request_key)
         current = self.project(snapshot)
         changes: list[FieldChange] = []
         for index, (path, after) in enumerate(zip(self.paths, current)):
@@ -152,11 +158,11 @@ class _Changes:
         self.previous = current
         if not changes:
             return None
-        return RequestChange(self.request_key, self.index, initial, tuple(changes))
+        return RequestChange(self.account_id, self.task, self.request_key, self.index, initial, tuple(changes))
 
 
 async def iter_request_changes(
-    stream: SnapshotReader, *, request_key: str, paths: Sequence[SnapshotPath],
+    stream: SnapshotReader, *, account_id: str, task: StreamTask, request_key: str, paths: Sequence[SnapshotPath],
     max_snapshots: int, timeout: float, budget: ObservationBudget = ObservationBudget(),
 ) -> AsyncGenerator[RequestChange, None]:
     """Pull from a caller-owned stream, retaining only one bounded projection.
@@ -166,7 +172,7 @@ async def iter_request_changes(
     Budget applies after existing parsing, not HTTP/frame allocation or CPU.
     Consumer time counts against the next read; no timer spans a yield.
     """
-    tracker = _Changes(request_key, paths, budget)
+    tracker = _Changes(account_id, task, request_key, paths, budget)
     _positive_count(max_snapshots)
     deadline = _Deadline(timeout)
     iterator = iter_request_snapshots(stream, max_snapshots=max_snapshots, timeout=deadline.remaining())
@@ -181,7 +187,7 @@ async def iter_request_changes(
 
 
 async def consume_request_changes(
-    client: "CalderClient", account_id: str, request_key: str,
+    client: "CalderClient", account_id: str, task: StreamTask, request_key: str,
     callback: Callable[[RequestChange], Awaitable[None]], *, paths: Sequence[SnapshotPath],
     max_snapshots: int, timeout: float, budget: ObservationBudget = ObservationBudget(),
 ) -> int:
@@ -190,18 +196,18 @@ async def consume_request_changes(
     All samples count toward max_snapshots, including unchanged samples.
     Callback failure, cancellation and deadline cleanup use snapshot ownership.
     """
-    tracker = _Changes(request_key, paths, budget)
+    tracker = _Changes(account_id, task, request_key, paths, budget)
     if not callable(callback):
         raise TypeError("Request change callback required")
     delivered = 0
 
-    async def consume(snapshot: RequestSnapshot) -> None:
+    async def consume(snapshot: StreamTaskResponse) -> None:
         nonlocal delivered
         change = tracker.observe(snapshot)
         if change is not None:
             await callback(change)
             delivered += 1
 
-    await consume_request_snapshots(client, account_id, request_key, consume,
+    await consume_request_snapshots(client, account_id, task, request_key, consume,
                                     max_snapshots=max_snapshots, timeout=timeout)
     return delivered

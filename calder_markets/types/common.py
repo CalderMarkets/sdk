@@ -4,7 +4,10 @@ from typing import Literal, TypeAlias, TypedDict
 JSONScalar: TypeAlias = str | int | float | bool | None
 JSONValue: TypeAlias = JSONScalar | list["JSONValue"] | dict[str, "JSONValue"]
 JSONObject: TypeAlias = dict[str, JSONValue]
-Side: TypeAlias = Literal[1, 2]
+ReadTask: TypeAlias = Literal["ordinary_order", "market_making", "timed"]
+StopTask: TypeAlias = Literal["ordinary_order", "timed"]
+StreamTask: TypeAlias = Literal["ordinary_order", "market_making"]
+RecoveryOperation: TypeAlias = Literal["capture", "attach", "read", "stop"]
 
 
 class RecoveryBody(TypedDict):

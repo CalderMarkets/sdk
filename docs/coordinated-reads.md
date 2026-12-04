@@ -38,7 +38,7 @@ Connection-check is excluded because it does not identify an original request.
 
 ```python
 async with group_request_snapshots(
-    client, [(account, original_a), (account, original_b)],
+    client, [(account, "ordinary_order", original_a), (account, "market_making", original_b)],
     timeout=30, max_snapshots=20, failure_policy="isolate",
 ) as events:
     async for sample in events:
@@ -99,8 +99,8 @@ A versioned manifest describes the entire finite input before connecting:
 
 ```json
 {"version":1,"reads":[
-  {"operation_id":"read_v1_accounts__account_id__requests__request_key__get","path_parameters":{"account_id":"sample-account","request_key":"common-original"}},
-  {"operation_id":"read_timed_v1_accounts__account_id__timed_execution__request_key__get","path_parameters":{"account_id":"sample-account","request_key":"timed-original"}}
+  {"operation_id":"read_request","path_parameters":{"account_id":"sample-account","task":"ordinary_order","request_key":"common-original"}},
+  {"operation_id":"read_request","path_parameters":{"account_id":"sample-account","task":"timed","request_key":"timed-original"}}
 ]}
 ```
 
@@ -141,7 +141,7 @@ the client. A blocking stdout write is not preempted by the observation clock.
 
 ```python
 values = select_read_values(
-    result, ("/amount", "/optional", "/a~1b/~0key"),
+    result, ("/intent/terms/quantity", "/references/venue_order_id", "/references/action_id"),
     max_value_bytes=128, max_total_bytes=256,
 )
 for slot, value in enumerate(values):
@@ -161,7 +161,7 @@ invalid scalars and output overflows raise `ReadValueSelectionError` with code
 `selection`, without pointer/value text. Selector/type/budget errors fail during
 preflight. This is addressing of opaque JSON, not a response/status schema.
 
-Add repeatable `--select /amount` to collect/follow only with explicit
+Add repeatable `--select /intent/terms/quantity` to collect/follow only with explicit
 `--max-value-bytes` and `--max-total-bytes`. Successful rows add ordered
 `values` objects with `selector_index`, `present`, and `value` only when present.
 Present null includes value=null. A projection failure leaves underlying
@@ -231,8 +231,9 @@ remain sticky mismatches even if normalized client errors are caught.
 
 ```python
 from calder_markets.testing import HttpStep, scripted_sync_client
+from examples.typed_configuration import receipt_for
 
-owner = scripted_sync_client((HttpStep(original, {"amount": "0.0100"}),))
+owner = scripted_sync_client((HttpStep(original, receipt_for(original)),))
 with owner as client:
     run_application(client)  # the real CalderSyncClient, borrowed by the app
 owner.assert_complete()

@@ -44,7 +44,7 @@ def _schemas() -> dict[str, Any]:
 _IGNORED = frozenset({'title', 'description', 'default', 'minimum', 'maximum', 'exclusiveMinimum',
                       'exclusiveMaximum', 'minLength', 'maxLength', 'pattern', 'minItems', 'maxItems', 'format'})
 _STRUCTURAL = frozenset({'$ref', 'type', 'properties', 'required', 'additionalProperties', 'items',
-                         'enum', 'const', 'anyOf', 'oneOf', 'discriminator'})
+                         'enum', 'const', 'anyOf', 'oneOf', 'allOf', 'if', 'then', 'else', 'discriminator', '$defs', 'minProperties', 'maxProperties', 'uniqueItems'})
 _TYPES = frozenset({'object', 'array', 'string', 'integer', 'number', 'boolean', 'null'})
 
 
@@ -53,7 +53,8 @@ class _BoundExceeded(Exception):
 
 
 class _Walker:
-    def __init__(self, budget: ConfigurationReviewBudget = ConfigurationReviewBudget()) -> None:
+    def __init__(self, budget: ConfigurationReviewBudget = ConfigurationReviewBudget(), root: dict | None = None) -> None:
+        self.root = root
         self.budget = budget
         self.nodes = 0
         self.issues: list[ValidationIssue] = []
@@ -76,11 +77,11 @@ class _Walker:
             raise ValueError('Unsupported schema')
         if '$ref' in schema:
             ref = schema['$ref']
-            target = _reference(ref)
+            target = _reference(ref, self.root)
             if ref in refs:
-                raise ValueError('Recursive structural schema')
+                return  # Schema recursion is safe; finite value walking remains budgeted.
             self.schema(target, depth + 1, refs | {ref})
-        if 'type' in schema and schema['type'] not in _TYPES:
+        if 'type' in schema and not (isinstance(schema['type'], str) and schema['type'] in _TYPES or isinstance(schema['type'], list) and schema['type'] and all(t in _TYPES for t in schema['type'])):
             raise ValueError('Unsupported schema')
         properties, required = schema.get('properties', {}), schema.get('required', [])
         if (not isinstance(properties, dict) or not all(type(k) is str for k in properties)
@@ -93,7 +94,10 @@ class _Walker:
         extra = schema.get('additionalProperties', True)
         if type(extra) is not bool:
             self.schema(extra, depth + 1, refs)
-        for key in ('anyOf', 'oneOf'):
+        for conditional in ('if', 'then', 'else'):
+            if conditional in schema:
+                self.schema(schema[conditional], depth + 1, refs)
+        for key in ('anyOf', 'oneOf', 'allOf'):
             if key not in schema:
                 continue
             branches = schema[key]
@@ -101,7 +105,7 @@ class _Walker:
                 raise ValueError('Unsupported schema')
             for branch in branches:
                 self.schema(branch, depth + 1, refs)
-            if key == 'oneOf':
+            if key == 'oneOf' and 'discriminator' in schema:
                 self._discriminator(schema)
         if 'discriminator' in schema and 'oneOf' not in schema:
             raise ValueError('Unsupported discriminator')
@@ -121,7 +125,7 @@ class _Walker:
             raise ValueError('Distinct referenced discriminator arms required')
         expected: dict[str, str] = {}
         for ref in refs:
-            target = _reference(ref)
+            target = _reference(ref, self.root)
             member = target.get('properties', {}).get(name, {})
             labels = [member['const']] if 'const' in member else member.get('enum', [])
             if name not in target.get('required', []) or not labels or any(type(v) is not str for v in labels):
@@ -149,7 +153,7 @@ class _Walker:
 
     def branches(self, schema: dict, value: Any, path: tuple[str | int, ...], depth: int) -> None:
         key = 'oneOf' if 'oneOf' in schema else 'anyOf'
-        tag, mapping = self._discriminator(schema) if key == 'oneOf' else (None, {})
+        tag, mapping = self._discriminator(schema) if key == 'oneOf' and 'discriminator' in schema else (None, {})
         label = value.get(tag) if isinstance(value, dict) and tag is not None else None
         selected_ref = mapping.get(label) if type(label) is str else None
         if tag is not None:
@@ -173,22 +177,60 @@ class _Walker:
     def check(self, schema: dict[str, Any], value: Any, path: tuple[str | int, ...] = (), depth: int = 0) -> None:
         self.step(depth)
         if '$ref' in schema:
-            self.check(_reference(schema['$ref']), value, path, depth + 1)
+            self.check(_reference(schema['$ref'], self.root), value, path, depth + 1)
+        for branch in schema.get('allOf', []):
+            self.check(branch, value, path, depth + 1)
+        if 'if' in schema:
+            start = len(self.issues)
+            self.check(schema['if'], value, path, depth + 1)
+            matched = len(self.issues) == start
+            del self.issues[start:]
+            branch = schema.get('then' if matched else 'else')
+            if branch is not None:
+                self.check(branch, value, path, depth + 1)
         if 'anyOf' in schema or 'oneOf' in schema:
             self.branches(schema, value, path, depth)
-            return
         kind = schema.get('type')
         matches = {'object': type(value) is dict, 'array': type(value) is list,
                    'string': type(value) is str, 'boolean': type(value) is bool,
                    'integer': type(value) is int, 'number': type(value) in (int, float), 'null': value is None}
-        if kind is not None and not matches[kind]:
+        if kind is not None and not any(matches[t] for t in (kind if isinstance(kind, list) else [kind])):
             self.issue(path, 'type')
             return
+        if type(value) is str:
+            import re
+            from uuid import UUID
+            if len(value) < schema.get('minLength', 0) or len(value) > schema.get('maxLength', float('inf')):
+                self.issue(path, 'length')
+            if 'pattern' in schema and re.search(schema['pattern'], value) is None:
+                self.issue(path, 'pattern')
+            if schema.get('format') == 'uuid':
+                try:
+                    valid_uuid = str(UUID(value)) == value
+                except ValueError:
+                    valid_uuid = False
+                if not valid_uuid:
+                    self.issue(path, 'format')
+        if type(value) in (int, float):
+            for bound, invalid in (('minimum', value < schema.get('minimum', -math.inf)),
+                                   ('maximum', value > schema.get('maximum', math.inf)),
+                                   ('exclusiveMinimum', value <= schema.get('exclusiveMinimum', -math.inf)),
+                                   ('exclusiveMaximum', value >= schema.get('exclusiveMaximum', math.inf))):
+                if invalid:
+                    self.issue(path, bound)
+        if type(value) is list:
+            if len(value) < schema.get('minItems', 0) or len(value) > schema.get('maxItems', math.inf):
+                self.issue(path, 'items_count')
+            if schema.get('uniqueItems') and any(_equal(a, b) for i, a in enumerate(value) for b in value[i+1:]):
+                self.issue(path, 'unique_items')
+        if type(value) is dict:
+            if len(value) < schema.get('minProperties', 0) or len(value) > schema.get('maxProperties', math.inf):
+                self.issue(path, 'properties_count')
         if 'const' in schema and not _equal(value, schema['const']):
             self.issue(path, 'const')
         if 'enum' in schema and not any(_equal(value, item) for item in schema['enum']):
             self.issue(path, 'enum')
-        if isinstance(value, dict) and '$ref' not in schema:
+        if isinstance(value, dict) and any(k in schema for k in ('properties', 'required', 'additionalProperties')):
             properties, required = schema.get('properties', {}), schema.get('required', [])
             for name in required:
                 if name not in value:
@@ -211,11 +253,11 @@ def _equal(left: Any, right: Any) -> bool:
     return False if isinstance(left, bool) != isinstance(right, bool) else left == right
 
 
-def _reference(ref: Any) -> dict[str, Any]:
-    prefix = '#/components/schemas/'
+def _reference(ref: Any, root: dict | None = None) -> dict[str, Any]:
+    prefix = '#/$defs/' if isinstance(ref, str) and ref.startswith('#/$defs/') else '#/components/schemas/'
     if not isinstance(ref, str) or not ref.startswith(prefix):
         raise ValueError('Unsupported schema')
-    schemas = _schemas()
+    schemas = (root or {}).get('$defs', {}) if prefix == '#/$defs/' else _schemas()
     name = ref[len(prefix):]
     if name not in schemas:
         raise ValueError('Unsupported schema')
@@ -223,7 +265,7 @@ def _reference(ref: Any) -> dict[str, Any]:
 
 
 def _inspect(schema: dict, value: JSONValue, budget: ConfigurationReviewBudget) -> _Walker:
-    walker = _Walker(budget)
+    walker = _Walker(budget, schema)
     try:
         walker.schema(schema)
         if not walker.json(value):

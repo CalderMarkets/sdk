@@ -1,116 +1,67 @@
-"""Detached structural parsing of the original-handle request snapshot."""
-from collections.abc import Callable, Mapping
-import math
-from typing import cast
+"""Bounded detached validation against the selected public v4 DATA schemas."""
+from functools import lru_cache
+from importlib.resources import files
+import json
+from typing import Any, cast
 
 from .errors import CalderParseError
+from .preparation import _operation
 from .types.common import JSONValue
-
-from .types.responses import RequestSnapshot
-
-Check = Callable[[JSONValue, str], None]
+from .types.responses import RequestSnapshot, StreamReceipt
+from .validation import ConfigurationReviewBudget, _inspect
 
 
-def _copy_json(value: JSONValue, location: str, active: set[int]) -> JSONValue:
-    if value is None or type(value) in (str, bool, int):
-        return value
-    if type(value) is float:
-        if not math.isfinite(value):
-            raise CalderParseError(location, "finite_number")
-        return value
-    if not isinstance(value, (dict, list)):
-        raise CalderParseError(location, "json_value")
-    identity = id(value)
-    if identity in active:
-        raise CalderParseError(location, "acyclic_json")
-    active.add(identity)
+def _checked(raw: JSONValue, schema: dict, profile: str) -> Any:
+    if _inspect(schema, raw, ConfigurationReviewBudget()).issues:
+        raise CalderParseError(profile, "contract") from None
     try:
-        if isinstance(value, list):
-            return [_copy_json(item, location + "[]", active) for item in value]
-        copied: dict[str, JSONValue] = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise CalderParseError(location, "string_key")
-            # Untrusted property names never enter an error location.
-            copied[key] = _copy_json(item, location + ".additional", active)
-        return copied
-    finally:
-        active.remove(identity)
-
-
-def _string(value: JSONValue, location: str) -> None:
-    if not isinstance(value, str):
-        raise CalderParseError(location, "string")
-
-
-def _boolean(value: JSONValue, location: str) -> None:
-    if type(value) is not bool:
-        raise CalderParseError(location, "boolean")
-
-
-def _any(value: JSONValue, location: str) -> None:
-    # JSON copying already checked opaque values recursively.
-    return None
-
-
-def _nullable(check: Check) -> Check:
-    def validate(value: JSONValue, location: str) -> None:
-        if value is not None:
-            check(value, location)
-    return validate
-
-
-def _array(check: Check) -> Check:
-    def validate(value: JSONValue, location: str) -> None:
-        if not isinstance(value, list):
-            raise CalderParseError(location, "array")
-        for item in value:
-            check(item, location + "[]")
-    return validate
-
-
-def _object(required: Mapping[str, Check], optional: Mapping[str, Check] | None = None) -> Check:
-    def validate(value: JSONValue, location: str) -> None:
-        if not isinstance(value, dict):
-            raise CalderParseError(location, "object")
-        for field, check in required.items():
-            if field not in value:
-                raise CalderParseError(location + "." + field, "required")
-            check(value[field], location + "." + field)
-        for field, check in (optional or {}).items():
-            if field in value:
-                check(value[field], location + "." + field)
-    return validate
-
-
-_text_or_null = _nullable(_string)
-
-
-_opaque_object = _object({})
-_object_or_null = _nullable(_opaque_object)
-_intent = _object({
-    "client_order_id": _string, "state": _string, "exchange_order_id": _text_or_null,
-})
-_snapshot = _object({
-    "mandate_id": _string, "executor_id": _string, "request_key": _string,
-    "state": _string, "outcome": _object_or_null, "reconciliation": _object_or_null,
-}, {
-    "plan": _any, "executor": _object_or_null, "order_intents": _array(_intent),
-    "policy": _opaque_object, "controller": _object_or_null,
-    "coordinator_state": _string, "risk_released": _boolean, "source": _string,
-})
-def _parse(raw: JSONValue, check: Check, profile: str) -> JSONValue:
-    try:
-        copied = _copy_json(raw, profile, set())
-    except RecursionError:
+        copied = json.loads(json.dumps(raw, allow_nan=False))
+    except (ValueError, TypeError, RecursionError):
         pass
     else:
-        check(copied, profile)
         return copied
-    # Do not retain an interpreter exception's raw argument frames as context.
-    raise CalderParseError(profile, "json_depth")
+    raise CalderParseError(profile, "json_value") from None
+
+
+def _identity(value: dict, *, account_id: str | None = None, task: str | None = None,
+              request_key: str | None = None, operation: str | None = None) -> None:
+    for field, expected in (("account_id", account_id), ("task", task),
+                            ("request_key", request_key), ("operation", operation)):
+        if expected is not None and value.get(field) != expected:
+            raise CalderParseError("Receipt", "identity") from None
+
+
+def parse_operation_response(raw: JSONValue, operation_id: str, *, account_id: str,
+                             task: str | None = None, request_key: str | None = None,
+                             receipt_id: str | None = None) -> JSONValue:
+    schema = _operation(operation_id)["responses"]["200"]["content"]["application/json"]["schema"]
+    value = _checked(raw, schema, "Receipt")
+    verb = ({"read_request": "read", "stop_request": "stop", "start_timed": "submit"}
+            .get(operation_id))
+    if operation_id.endswith("_recovery"):
+        verb = operation_id.removesuffix("_recovery")
+    _identity(value, account_id=account_id, task=task, request_key=request_key, operation=verb)
+    if receipt_id is not None:
+        result = value["result"]
+        actual = result["attachment"]["receipt_id"] if verb == "read" else result["receipt_id"]
+        if actual != receipt_id or value["references"].get("receipt_id") != receipt_id:
+            raise CalderParseError("Receipt", "identity") from None
+    return cast(JSONValue, value)
 
 
 def parse_request_snapshot(raw: JSONValue) -> RequestSnapshot:
-    """Copy the common snapshot and whichever optional branches are present."""
-    return cast(RequestSnapshot, _parse(raw, _snapshot, "RequestSnapshot"))
+    """Parse an HTTP task receipt; a stream frame has a separate envelope."""
+    schema = _operation("read_request")["responses"]["200"]["content"]["application/json"]["schema"]
+    return cast(RequestSnapshot, _checked(raw, schema, "RequestSnapshot"))
+
+
+@lru_cache(maxsize=1)
+def _stream_schema() -> dict:
+    return json.loads(files("calder_markets").joinpath("stream.json").read_text(encoding="utf-8"))["response"]
+
+
+def parse_stream_receipt(raw: JSONValue, *, account_id: str | None = None,
+                         task: str | None = None, request_key: str | None = None) -> StreamReceipt:
+    value = _checked(raw, _stream_schema(), "StreamReceipt")
+    _identity(value["request"], account_id=account_id, task=task, request_key=request_key, operation="read")
+    return cast(StreamReceipt, value)

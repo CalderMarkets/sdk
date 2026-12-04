@@ -1,4 +1,5 @@
 """Full admission before credentials and safe finite JSONL CLI facts."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 import io
 import json
 import os
@@ -10,8 +11,8 @@ from examples.collect_originals import original_reads
 
 
 def manifest(operations):
-    return {"version": 1, "reads": [{"operation_id": op.render()["operation_id"],
-                                    "path_parameters": {"account_id": "example-account", **({"request_key": op.render()["path"].split("/")[-1]} if "connection_check" not in op.operation_id else {})}} for op in operations]}
+    return {"version": 1, "reads": [{"operation_id": op.operation_id,
+            "path_parameters": {"account_id": "example-account", **({"task": op.render()["path"].split("/")[5], "request_key": op.render()["path"].split("/")[6]} if op.operation_id == "read_request" else {})}} for op in operations]}
 
 
 def ingress(monkeypatch, value):
@@ -21,7 +22,7 @@ def ingress(monkeypatch, value):
 
 def flags(command="collect"):
     values = [command, "--input", "-", "--concurrency", "1", "--timeout", "1",
-              "--request-timeout", "0.1", "--max-response-bytes", "256"]
+              "--request-timeout", "0.1", "--max-response-bytes", "4096"]
     return values + (["--interval", "0.001", "--max-samples", "3"] if command == "follow" else [])
 
 
@@ -97,11 +98,11 @@ def configured(monkeypatch, owner):
 
 def test_ordered_safe_rows_selection_null_and_local_failure(monkeypatch, capsys):
     a, b, c = original_reads()
-    owner = scripted_sync_client((HttpStep(a, {"x": None}), HttpStep(b, {"x": {}}),
+    owner = scripted_sync_client((HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": None}})), HttpStep(b, receipt_for(b, references={"client_order_id": "synthetic-original", "venue_order_id": "x" * 64})),
                                    HttpStep(c, {}, status_code=403)))
     configured(monkeypatch, owner)
     ingress(monkeypatch, manifest((a, b, c)))
-    assert cli.main(flags() + ["--select", "/x", "--max-value-bytes", "32", "--max-total-bytes", "64"]) == 3
+    assert cli.main(flags() + ["--select", "/references/venue_order_id", "--max-value-bytes", "32", "--max-total-bytes", "64"]) == 3
     text = capsys.readouterr().out
     rows = [json.loads(line) for line in text.splitlines()]
     assert [r["index"] for r in rows[:-1]] == [0, 1, 2]
@@ -125,7 +126,7 @@ def test_per_request_timeout_is_item_exit3(monkeypatch, capsys):
 def test_partial_group_deadline_emits_every_ordered_fact(monkeypatch, capsys):
     import asyncio
     a, b, c = original_reads()
-    owner = scripted_sync_client((HttpStep(a, {}), HttpStep(b, {}, release=asyncio.Event())))
+    owner = scripted_sync_client((HttpStep(a, receipt_for(a)), HttpStep(b, receipt_for(b), release=asyncio.Event())))
     configured(monkeypatch, owner)
     ingress(monkeypatch, manifest((a, b, c)))
     argv = flags()
@@ -139,8 +140,8 @@ def test_partial_group_deadline_emits_every_ordered_fact(monkeypatch, capsys):
 
 def test_follow_fixed_false_error_retirement_and_cap(monkeypatch, capsys):
     a, b, _ = original_reads()
-    owner = scripted_sync_client((HttpStep(a, {"example_done": True}), HttpStep(b, {}, status_code=403),
-                                   HttpStep(a, {})))
+    owner = scripted_sync_client((HttpStep(a, receipt_for(a)), HttpStep(b, {}, status_code=403),
+                                   HttpStep(a, receipt_for(a))))
     configured(monkeypatch, owner)
     ingress(monkeypatch, manifest((a, b)))
     assert cli.main(flags("follow")) == 3
@@ -153,7 +154,7 @@ def test_follow_fixed_false_error_retirement_and_cap(monkeypatch, capsys):
 @pytest.mark.parametrize("failure,exit_code", [(BrokenPipeError(), 0), (KeyboardInterrupt(), 130)])
 def test_sink_unwinds_no_normal_summary(monkeypatch, failure, exit_code):
     a, _, _ = original_reads()
-    owner = scripted_sync_client((HttpStep(a, {}),))
+    owner = scripted_sync_client((HttpStep(a, receipt_for(a)),))
     configured(monkeypatch, owner)
     ingress(monkeypatch, manifest((a,)))
     rows = []

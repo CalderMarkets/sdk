@@ -28,7 +28,7 @@ _DEFAULT_REPLY = object()
 class Reply:
     def __init__(self, value=_DEFAULT_REPLY, *, status=200, error=None):
         self.status = status
-        self.value = {"retained": True} if value is _DEFAULT_REPLY else value
+        self.value = value
         self.error = error
         self.closed = False
         self.json_reads = 0
@@ -103,6 +103,18 @@ class Session:
         item = self.replies.popleft()
         if isinstance(item, BaseException):
             raise item
+        if isinstance(item, Reply) and item.value is _DEFAULT_REPLY:
+            from examples.typed_configuration import request_receipt, connection_receipt, recovery_receipt
+            from urllib.parse import urlsplit
+            parts = urlsplit(url).path.split("/")
+            if parts[-1] == "connection":
+                item.value = connection_receipt(parts[3])
+            elif "recovery" in parts:
+                item.value = recovery_receipt(parts[3], parts[5], parts[7], json["receipt_id"])
+            elif parts[-1] == "timed-orders":
+                item.value = request_receipt(parts[3], "timed", json["request_key"], operation="submit")
+            else:
+                item.value = request_receipt(parts[3], parts[5], parts[6], operation="stop" if parts[-1] == "stop" else "read")
         return item
 
     async def ws_connect(self, url, *, max_msg_size):

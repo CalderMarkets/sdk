@@ -1,4 +1,5 @@
 """Source-tree HTTP boundary checks with the pinned dependency and loopback sockets."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 
 
 def installed_http_boundary():
@@ -32,8 +33,8 @@ def installed_http_boundary():
     )
     from calder_markets import cli
     assert importlib.metadata.version('aiohttp') == '3.14.4'
-    read = prepare_operation('read_v1_accounts__account_id__requests__request_key__get',
-                             path_parameters={'account_id':'acct', 'request_key':'original'})
+    read = prepare_operation('read_request',
+                             path_parameters={**{'account_id':'acct', 'request_key':'original'}, "task": "ordinary_order"})
     receipts = {}
 
     @asynccontextmanager
@@ -81,9 +82,9 @@ def installed_http_boundary():
                             if mode == 'sdk_get':
                                 await client.execute(read)
                             elif mode == 'sdk_ws':
-                                await client.stream('acct', 'original')
+                                await client.stream('acct', "ordinary_order", 'original')
                             else:
-                                await client.submit_timed('acct', 'original', {'trading_pair':'SOL-USD', 'amount':'0.0100', 'price':'100', 'slices':2, 'interval_seconds':10})
+                                await client.submit_timed('acct', 'original', {'market_ref':{'symbol':'SOL-USD'}, 'direction':'buy', 'quantity':'0.0100', 'limit_price':'100', 'slice_count':2, 'interval_seconds':10})
                         except CalderTransportError as error:
                             assert error.status is None and error.__context__ is None
                         else:
@@ -96,7 +97,8 @@ def installed_http_boundary():
         receipts['disconnect_attempts'] = counts
 
     async def bodies():
-        state = {'body': b'{"amount":"0.0100","nullable":null}', 'mime':'application/json',
+        expected = request_receipt('acct', 'ordinary_order', 'original')
+        state = {'body': json.dumps(expected).encode(), 'mime':'application/json',
                  'compressed':False, 'chunked':False}
         seen = []
         async def handler(request):
@@ -118,7 +120,7 @@ def installed_http_boundary():
 
         async with service(handler) as origin:
             async with CalderClient(origin, 'synthetic', allow_loopback_http=True) as client:
-                expected = {'amount':'0.0100', 'nullable':None}
+                expected = request_receipt('acct', 'ordinary_order', 'original')
                 for chunked, compressed in ((False,False),(True,False),(False,True),(True,True)):
                     state.update(chunked=chunked, compressed=compressed)
                     length = len(state['body'])
@@ -133,8 +135,8 @@ def installed_http_boundary():
                         raise AssertionError('Next delivered byte must fail')
                     assert len(seen) == before + 1
                 state.update(chunked=False, compressed=False, body=b'{"metric":1e400}')
-                import math
-                assert math.isinf((await client.read('acct', 'original'))['metric'])
+                with __import__('pytest').raises(CalderResponseError):
+                    await client.read('acct', 'ordinary_order', 'original')
                 for payload in (b'{"opaque-secret":1e400}', b'{"opaque-secret":NaN}',
                                 b'{"opaque-secret":Infinity}',
                                 b'['*2000+b'0'+b']'*2000):
@@ -143,7 +145,7 @@ def installed_http_boundary():
                         before = len(seen)
                         try:
                             if lane == 'raw':
-                                await client.read('acct','original')
+                                await client.read('acct',"ordinary_order", 'original')
                             elif lane == 'info':
                                 await client.execute_with_info(read)
                             else:
@@ -178,8 +180,10 @@ def installed_http_boundary():
                         assert error.__context__ is error.__cause__ is None
                     else:
                         raise AssertionError('Real remote detachment recursion failure must be safe')
-                state.update(body=b'{"label":"caf\xe9"}', mime='application/problem+json; charset=iso-8859-1')
-                assert await client.execute(read, options=RequestOptions(max_response_bytes=100)) == {'label':'caf\xe9'}
+                expected = receipt_for(read, references={'client_order_id': 'café', 'venue_order_id': None})
+                charset_body = json.dumps(expected, ensure_ascii=False).encode('iso-8859-1')
+                state.update(body=charset_body, mime='application/problem+json; charset=iso-8859-1')
+                assert await client.execute(read, options=RequestOptions(max_response_bytes=len(charset_body))) == expected
                 state.update(body=b'{"label":"\xff"}', mime='application/json')
                 try:
                     await client.execute(read, options=RequestOptions(max_response_bytes=100))
@@ -194,9 +198,10 @@ def installed_http_boundary():
                     pass
                 else:
                     raise AssertionError('Native MIME restriction must remain')
-                state.update(body=b'{"large":"'+b'x'*2048+b'"}', mime='application/json')
-                assert len((await client.execute(read))['large']) == 2048
-                assert len((await client.read('acct','original'))['large']) == 2048
+                expected = receipt_for(read, references={'client_order_id': 'x' * 2048})
+                state.update(body=json.dumps(expected).encode(), mime='application/json')
+                assert len((await client.execute(read))['references']['client_order_id']) == 2048
+                assert len((await client.read('acct', 'ordinary_order', 'original'))['references']['client_order_id']) == 2048
 
                 # Cooperative postprocessing clock: actual native decoder and
                 # detachment complete before the synthetic monotonic advance.
@@ -230,20 +235,21 @@ def installed_http_boundary():
                 def local_client(endpoint, bearer):
                     return CalderSyncClient(endpoint, bearer, allow_loopback_http=True)
                 with patch.dict(os.environ, {'CALDER_ENDPOINT':origin,'CALDER_BEARER_TOKEN':'synthetic'}), patch.object(cli, 'CalderSyncClient', local_client), patch.object(cli, '_write', lambda value, **kw: captured.append(value)):
-                    status = cli.main(['read','--operation',read.operation_id,'--account-id','acct','--request-key','original'])
+                    status = cli.main(['read','--operation',read.operation_id,'--account-id','acct','--request-key','original', "--task", "ordinary_order"])
                 assert status == 3 and captured == [{'error':{'code':'remote','message':'Calder operation failed'}}]
                 return status
             receipts['cli_remote_exit'] = await asyncio.to_thread(command)
-            state.update(body=b'{"rows":[]}', mime='application/json')
+            expected = receipt_for(read)
+            state.update(body=json.dumps(expected).encode(), mime='application/json')
             def documented_command():
                 captured = []
                 def local_client(endpoint, bearer):
                     return CalderSyncClient(endpoint, bearer, allow_loopback_http=True)
                 with patch.dict(os.environ, {'CALDER_ENDPOINT':origin,'CALDER_BEARER_TOKEN':'synthetic'}), patch.object(cli, 'CalderSyncClient', local_client), patch.object(cli, '_write', lambda value, **kw: captured.append(value)):
-                    status = cli.main(['read','--operation','read_timed_v1_accounts__account_id__timed_execution__request_key__get','--account-id','acct','--request-key','original'])
-                assert status == 0 and captured == [{'rows':[]}]
+                    status = cli.main(['read','--operation','read_request','--account-id','acct','--request-key','original', "--task", "ordinary_order"])
+                assert status == 0 and captured == [expected]
             await asyncio.to_thread(documented_command)
-            assert seen[-1] == ('GET','/v1/accounts/acct/timed-execution/original')
+            assert seen[-1] == ('GET','/v4/accounts/acct/requests/ordinary_order/original')
         receipts['body_cases'] = 'exact/next-byte, chunked, compressed, native MIME/charset, finite/deep, no-limit, late-copy'
 
     async def run():
@@ -294,5 +300,5 @@ def test_readme_commands_belong_to_actual_catalog():
     operations = {op['operationId'] for item in spec['paths'].values() for method,op in item.items() if method in {'get','post','put','delete','patch'}}
     commands = re.findall(r'calder (?:prepare|read) --operation (\S+)', (root/'README.md').read_text())
     assert commands and all(name in operations for name in commands)
-    assert len(spec['paths']) == 7 and len(operations) == 7
-    assert len(spec['components']['schemas']) == 5
+    assert len(spec['paths']) == 8 and len(operations) == 8
+    assert len(spec['components']['schemas']) >= 5

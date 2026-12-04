@@ -6,20 +6,23 @@ from typing import Any
 import aiohttp
 
 from .errors import CalderStreamError
+from .parsing import parse_stream_receipt
 
 
 class RequestStream:
     """Read JSON text frames and explicitly close the connection.
 
-    ``receive()`` retains the baseline result shape. Invalid, closed, binary or
+    ``receive()`` returns the validated v4 snapshot envelope. Invalid, closed, binary or
     failed frames terminate observation, not the hosted execution. Context use
     is additive; the original ``receive``/``close`` interface remains available.
     """
 
-    def __init__(self, connection: aiohttp.ClientWebSocketResponse):
+    def __init__(self, connection: aiohttp.ClientWebSocketResponse, *, account_id: str | None = None, task: str | None = None, request_key: str | None = None):
+        self._identity = {"account_id": account_id, "task": task, "request_key": request_key}
         self._connection = connection
         self._closed = False
         self._cleanup_complete = False
+        self._receive_cleanup_attempted = False
         self._close_lock = asyncio.Lock()
 
     @property
@@ -45,18 +48,22 @@ class RequestStream:
             message = await self._connection.receive()
             if self.closed or message.type != aiohttp.WSMsgType.TEXT:
                 raise CalderStreamError() from None
-            return json.loads(message.data)
+            return parse_stream_receipt(json.loads(message.data), **self._identity)
         except asyncio.CancelledError:
+            self._receive_cleanup_attempted = True
             try:
                 await self.close()
-            except Exception:
-                pass
+            except BaseException as error:
+                if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                    raise
             raise
         except Exception:
+            self._receive_cleanup_attempted = True
             try:
                 await self.close()
-            except Exception:
-                pass
+            except BaseException as error:
+                if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                    raise
         raise CalderStreamError() from None
 
     async def close(self) -> None:

@@ -1,4 +1,5 @@
 """Detached timing/status and cancellation, including real stalled decode."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 import asyncio
 from copy import deepcopy
 
@@ -29,12 +30,12 @@ async def test_success_and_failure_diagnostics_have_no_dependency_context(client
         original = session.request
         session.request = lambda method, url, *, json, allow_redirects, **kw: original(method, url, json=json, allow_redirects=allow_redirects)
         raw = ValueError("private-dependency-data")
-        response = Reply({"selected": True}, status=status or 200, error=raw if kind == "json" else None)
+        response = Reply(request_receipt("acct", "ordinary_order", "stable"), status=status or 200, error=raw if kind == "json" else None)
         session.replies.append(raw if kind == "connect" else TimeoutError("private-dependency-data") if kind == "timeout" else response)
-        prepared = prepare_operation(READ, path_parameters={"account_id": "acct", "request_key": "stable"})
+        prepared = prepare_operation(READ, path_parameters={**{"account_id": "acct", "request_key": "stable"}, "task": "ordinary_order"})
         if kind == "success":
             result = await client.execute_with_info(prepared)
-            assert result.data == {"selected": True} and result.status_code == status
+            assert result.data == request_receipt("acct", "ordinary_order", "stable") and result.status_code == status
             assert result.elapsed_seconds >= 0
         else:
             with pytest.raises(CalderClientError) as caught:
@@ -61,15 +62,15 @@ async def test_real_decode_timeout_is_one_send_closes_response_and_next_call_wor
             await response.write(b'{"partial":')
             await asyncio.sleep(.1)
             return response
-        return web.json_response({"ok": True})
+        return web.json_response(request_receipt("acct", "ordinary_order", "stable"))
     async with loopback_service(handler) as origin:
         async with CalderClient(origin, "synthetic", allow_loopback_http=True) as client:
-            prepared = prepare_operation(READ, path_parameters={"account_id": "acct", "request_key": "stable"})
+            prepared = prepare_operation(READ, path_parameters={**{"account_id": "acct", "request_key": "stable"}, "task": "ordinary_order"})
             with pytest.raises(CalderTimeoutError) as caught:
                 await client.execute(prepared, options=RequestOptions(.02))
             assert caught.value.status == 200 and caught.value.elapsed_seconds >= .01
-            assert await client.execute(prepared) == {"ok": True}
-    assert received == ["/v1/accounts/acct/requests/stable"] * 2
+            assert await client.execute(prepared) == receipt_for(prepared)
+    assert received == ["/v4/accounts/acct/requests/ordinary_order/stable"] * 2
 
 
 @pytest.mark.asyncio
@@ -85,7 +86,7 @@ async def test_cancellation_propagates_and_response_closes_without_replay(client
         session.request = lambda method, url, *, json, allow_redirects, **kw: original(method, url, json=json, allow_redirects=allow_redirects)
         response = Pending()
         session.replies.append(response)
-        prepared = prepare_operation(READ, path_parameters={"account_id": "acct", "request_key": "stable"})
+        prepared = prepare_operation(READ, path_parameters={**{"account_id": "acct", "request_key": "stable"}, "task": "ordinary_order"})
         task = asyncio.create_task(client.execute(prepared))
         await entered.wait()
         task.cancel()

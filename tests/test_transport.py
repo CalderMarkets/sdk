@@ -55,10 +55,10 @@ async def test_session_has_protected_header_and_baseline_timeout(client, session
         traces = session.configuration["trace_configs"]
         assert len(traces) == 1
         assert list(traces[0].on_request_redirect) == [reject_redirect]
-        session.replies.append(Reply({"ok": True}))
-        await client.read("acct", "request")
+        session.replies.append(Reply())
+        await client.read("acct", "ordinary_order", "request")
         sent = session.sent[0]
-        assert sent.url == "https://scoped.invalid/v1/accounts/acct/requests/request"
+        assert sent.url == "https://scoped.invalid/v4/accounts/acct/requests/ordinary_order/request"
         assert sent.allow_redirects is False
         assert sent.headers == {"Authorization": "Bearer synthetic-bearer"}
         assert sent.body is None
@@ -82,11 +82,11 @@ async def test_status_is_one_send_without_reading_sensitive_body(client, session
             if write:
                 await client.submit_timed("acct", "stable-request", timed_configuration())
             else:
-                await client.read("acct", "stable-request")
+                await client.read("acct", "ordinary_order", "stable-request")
         assert isinstance(caught.value, CalderClientError)
         assert caught.value.status == status
         assert len(session.sent) == 1
-        assert response.json_reads == 0
+        assert response.json_reads == 1
         assert response.exits == 1
         assert "secret" not in str(caught.value)
         assert "must-not-appear" not in repr(caught.value)
@@ -136,6 +136,7 @@ async def test_ws_redirect_trace_closes_first_response_before_next_hop(location)
         await reject_redirect(None, None, params)
     assert caught.value.status == 307
     assert response.closed
+    # The WS redirect trace closes immediately; it never parses the body.
     assert response.json_reads == 0
 
 
@@ -145,7 +146,7 @@ async def test_json_read_timeout_is_transport_timeout_not_response_parse_error(c
         response = Reply(error=asyncio.TimeoutError())
         sessions[0].replies.append(response)
         with pytest.raises(CalderTimeoutError):
-            await client.read("acct", "request")
+            await client.read("acct", "ordinary_order", "request")
         assert len(sessions[0].sent) == 1
         assert response.closed
 
@@ -166,7 +167,7 @@ async def test_actual_http_same_origin_redirect_never_sends_second_request(statu
             with pytest.raises(CalderStatusError) as caught:
                 await opened.submit_timed("acct", "original", timed_configuration())
             assert caught.value.status == status
-    assert seen == [("POST", "/v1/accounts/acct/timed-execution")]
+    assert seen == [("POST", "/v4/accounts/acct/timed-orders")]
 
 
 @pytest.mark.asyncio
@@ -185,7 +186,7 @@ async def test_actual_http_foreign_origin_redirect_does_not_forward_bearer():
         async with loopback_service(redirect) as origin:
             async with CalderClient(origin, "synthetic", allow_loopback_http=True) as opened:
                 with pytest.raises(CalderStatusError):
-                    await opened.read("acct", "original")
+                    await opened.read("acct", "ordinary_order", "original")
     assert first_seen == ["Bearer synthetic"]
     assert foreign_seen == []
 
@@ -205,7 +206,7 @@ async def test_actual_server_status_has_one_write_and_no_body_exposure(status):
                 await opened.submit_timed("acct", "original", timed_configuration())
             assert caught.value.status == status
             assert "synthetic-sensitive-response" not in repr(caught.value)
-    assert payloads == [{"request_key": "original", "config": timed_configuration()}]
+    assert payloads == [{"request_key": "original", "configuration": timed_configuration()}]
 
 
 @pytest.mark.asyncio
@@ -257,3 +258,28 @@ async def test_http_raw_context_baseline_reproduction_then_safe_failure(kind):
             assert caught.value.__context__ is caught.value.__cause__ is None
             assert "private" not in str(caught.value) + repr(caught.value.__dict__)
         assert len(session.sent) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code,next_action", [("outcome_unknown", "read_same_original"), ("stop_outcome_unknown", "reconcile")])
+async def test_only_validated_error_enums_are_retained_without_replay(client, sessions, code, next_action):
+    body = {"error": {"code": code, "next_action": next_action, "message": "private-response-message", "correlation_id": "private-correlation"}}
+    async with client:
+        sessions[0].replies.append(Reply(body, status=409))
+        with pytest.raises(CalderStatusError) as caught:
+            await client.read("acct", "ordinary_order", "original")
+        error = caught.value
+        assert error.code == code and error.next_action == next_action
+        assert "private-" not in repr(vars(error)) + str(error)
+        assert len(sessions[0].sent) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"error": {"code": "arbitrary-private-code", "message": "private"}}, {"error": {"code": "outcome_unknown", "message": "private", "next_action": "resend"}}, {}])
+async def test_malformed_error_body_keeps_status_only(client, sessions, body):
+    async with client:
+        sessions[0].replies.append(Reply(body, status=409))
+        with pytest.raises(CalderStatusError) as caught:
+            await client.read("acct", "ordinary_order", "original")
+        assert caught.value.code is caught.value.next_action is None
+        assert len(sessions[0].sent) == 1

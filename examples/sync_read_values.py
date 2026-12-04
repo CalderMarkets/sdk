@@ -11,7 +11,7 @@ def demonstrate():
     fixture = scripted_sync_client(http_conversations=histories(a, b))
     facts = []
     with fixture as client:
-        with client.observe_read_values((a, b), pointers=("/amount",), done=selected_by_application,
+        with client.observe_read_values((a, b), pointers=("/intent/terms/quantity",), done=selected_by_application,
                                         interval=0.01, concurrency=2, timeout=2, max_samples=8,
                                         max_value_bytes=64, max_total_bytes=128) as events:
             for event in events:

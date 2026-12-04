@@ -2,11 +2,11 @@
 from collections.abc import AsyncGenerator
 from typing import Protocol
 
-from .parsing import parse_request_snapshot
+from .parsing import parse_stream_receipt
 from .polling import _Deadline
 from .traversal import _positive_count
 from .types.common import JSONValue
-from .types.responses import RequestSnapshot
+from .types.responses import StreamTaskResponse
 
 
 class SnapshotReader(Protocol):
@@ -18,7 +18,7 @@ async def iter_request_snapshots(
     *,
     max_snapshots: int,
     timeout: float,
-) -> AsyncGenerator[RequestSnapshot, None]:
+) -> AsyncGenerator[StreamTaskResponse, None]:
     """Read one snapshot per demand, with no new stream engine or end event.
 
     Reaching the sample count ends normally, including late resumption. Other
@@ -30,6 +30,6 @@ async def iter_request_snapshots(
     deadline = _Deadline(timeout)
     for _ in range(max_snapshots):
         raw = await deadline.read(stream.receive)
-        snapshot = parse_request_snapshot(raw)
+        snapshot = parse_stream_receipt(raw)["request"]
         deadline.remaining()
         yield snapshot

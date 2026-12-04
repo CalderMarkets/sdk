@@ -1,4 +1,6 @@
 """Text-only retained observation, explicit closure and zero reconnects."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
+import json
 import asyncio
 from types import SimpleNamespace
 
@@ -11,13 +13,11 @@ from conftest import Reply, StreamConnection, text_frame
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("payload,expected", [
-    ('{"decimal":"0.0100","null":null}', {"decimal": "0.0100", "null": None}),
-    ('[1,"two",false]', [1, "two", False]), ('null', None), ('42', 42),
-])
-async def test_text_json_is_not_wrapped_or_coerced(payload, expected):
-    connection = StreamConnection([text_frame(payload)])
-    stream = RequestStream(connection)
+@pytest.mark.parametrize("quantity", ["0.0100", "0001.230000"])
+async def test_text_receipt_preserves_financial_strings_and_null(quantity):
+    expected = stream_receipt("acct", "ordinary_order", "original", quantity=quantity)
+    connection = StreamConnection([text_frame(json.dumps(expected))])
+    stream = RequestStream(connection, account_id="acct", task="ordinary_order", request_key="original")
     assert await stream.receive() == expected
     assert not stream.closed
     await stream.close()
@@ -111,7 +111,7 @@ async def test_connect_failure_does_not_reconnect_or_issue_http(client, sessions
     async with client:
         sessions[0].connections.extend([failure, StreamConnection()])
         with pytest.raises(error) as caught:
-            await client.stream("acct", "original")
+            await client.stream("acct", "ordinary_order", "original")
         assert caught.value is not failure
         assert caught.value.__context__ is None and caught.value.__cause__ is None
         assert not any(hasattr(caught.value, field) for field in (
@@ -127,11 +127,11 @@ async def test_connect_failure_does_not_reconnect_or_issue_http(client, sessions
 async def test_read_then_closed_stream_never_stops_request(client, sessions):
     async with client:
         session = sessions[0]
-        session.replies.append(Reply({"retained": True}))
+        session.replies.append(Reply())
         connection = StreamConnection()
         session.connections.append(connection)
-        await client.read("acct", "original")
-        stream = await client.stream("acct", "original")
+        await client.read("acct", "ordinary_order", "original")
+        stream = await client.stream("acct", "ordinary_order", "original")
         with pytest.raises(CalderStreamError):
             await stream.receive()
         assert len(session.sent) == 1
@@ -146,9 +146,9 @@ async def test_loopback_stream_keeps_ws_scheme_and_one_mib(sessions):
     async with CalderClient("http://127.0.0.1:8765", "synthetic", allow_loopback_http=True) as client:
         connection = StreamConnection()
         sessions[0].connections.append(connection)
-        stream = await client.stream("acct", "original")
+        stream = await client.stream("acct", "ordinary_order", "original")
         assert sessions[0].sockets == [(
-            "ws://127.0.0.1:8765/v1/accounts/acct/requests/original/stream",
+            "ws://127.0.0.1:8765/v4/accounts/acct/requests/ordinary_order/original/stream",
             1048576, {"Authorization": "Bearer synthetic"},
         )]
         await stream.close()
@@ -164,23 +164,23 @@ async def test_actual_websocket_auth_retained_read_frames_and_close():
     async def handler(request):
         received.append((request.method, request.path, request.headers.get("Authorization")))
         if not request.path.endswith("/stream"):
-            return web.json_response({"retained": "original"})
+            return web.json_response(request_receipt("acct", "ordinary_order", "original"))
         socket = web.WebSocketResponse()
         await socket.prepare(request)
-        await socket.send_str('{"sequence":1,"amount":"0.1000"}')
+        await socket.send_str(json.dumps(stream_receipt("acct", "ordinary_order", "original", quantity="0.1000")))
         async for _ in socket:
             raise AssertionError("Read-only client must not send application frames")
         closed.set()
         return socket
     async with loopback_service(handler) as origin:
         async with CalderClient(origin, "synthetic", allow_loopback_http=True) as opened:
-            assert await opened.read("acct", "original") == {"retained": "original"}
-            async with await opened.stream("acct", "original") as stream:
-                assert await stream.receive() == {"sequence": 1, "amount": "0.1000"}
+            assert await opened.read("acct", "ordinary_order", "original") == request_receipt("acct", "ordinary_order", "original")
+            async with await opened.stream("acct", "ordinary_order", "original") as stream:
+                assert await stream.receive() == stream_receipt("acct", "ordinary_order", "original", quantity="0.1000")
             await asyncio.wait_for(closed.wait(), 2)
     assert received == [
-        ("GET", "/v1/accounts/acct/requests/original", "Bearer synthetic"),
-        ("GET", "/v1/accounts/acct/requests/original/stream", "Bearer synthetic"),
+        ("GET", "/v4/accounts/acct/requests/ordinary_order/original", "Bearer synthetic"),
+        ("GET", "/v4/accounts/acct/requests/ordinary_order/original/stream", "Bearer synthetic"),
     ]
 
 
@@ -203,9 +203,9 @@ async def test_actual_websocket_redirect_never_forwards_or_reconnects(foreign_or
         async with loopback_service(handler) as origin:
             async with CalderClient(origin, "synthetic", allow_loopback_http=True) as opened:
                 with pytest.raises(CalderStatusError) as caught:
-                    await opened.stream("acct", "original")
+                    await opened.stream("acct", "ordinary_order", "original")
                 assert caught.value.status == 302
-    assert seen == ["/v1/accounts/acct/requests/original/stream"]
+    assert seen == ["/v4/accounts/acct/requests/ordinary_order/original/stream"]
     assert foreign_seen == []
 
 
@@ -225,11 +225,11 @@ async def test_actual_oversize_text_frame_terminates_without_reconnect():
         return socket
     async with loopback_service(handler) as origin:
         async with CalderClient(origin, "synthetic", allow_loopback_http=True) as opened:
-            stream = await opened.stream("acct", "original")
+            stream = await opened.stream("acct", "ordinary_order", "original")
             with pytest.raises(CalderStreamError):
                 await asyncio.wait_for(stream.receive(), 2)
             assert stream.closed
-    assert opened_paths == ["/v1/accounts/acct/requests/original/stream"]
+    assert opened_paths == ["/v4/accounts/acct/requests/ordinary_order/original/stream"]
 
 
 @pytest.mark.asyncio
@@ -344,7 +344,7 @@ async def test_actual_aiohttp_receive_cancellation_then_explicit_reclose():
         opened = CalderClient(origin, "synthetic", allow_loopback_http=True)
         await opened.__aenter__()
         session = opened._session
-        stream = await opened.stream("acct", "original")
+        stream = await opened.stream("acct", "ordinary_order", "original")
         await connected.wait()
         receiving = asyncio.create_task(stream.receive())
         await asyncio.sleep(0)
@@ -392,7 +392,7 @@ async def test_actual_rejected_handshake_baseline_then_safe_status(status, categ
             async with open_session(canary) as session:
                 from calder_markets import CalderClientError
                 with pytest.raises(CalderClientError) as caught:
-                    await transport(session, origin).connect_stream("/v1/accounts/acct/requests/original/stream")
+                    await transport(session, origin).connect_stream("/v4/accounts/acct/requests/ordinary_order/original/stream")
                 error = caught.value
                 if label == "baseline":
                     assert type(error) is CalderTransportError and error.status is None
@@ -408,7 +408,7 @@ async def test_actual_rejected_handshake_baseline_then_safe_status(status, categ
                     assert canary not in trace and "WSServerHandshakeError" not in trace
                 observations.append({"source": label, "class": type(error).__name__, "status": error.status,
                                      "dependency_status": status, "attempts": 1})
-    assert received == [("GET", "/v1/accounts/acct/requests/original/stream")] * len(variants)
+    assert received == [("GET", "/v4/accounts/acct/requests/ordinary_order/original/stream")] * len(variants)
     artifact = Path(os.environ.get("CALDER_ARTIFACT_DIR", tmp_path)) / f"handshake-{status}.json"
     artifact.write_text(json.dumps(observations, indent=2))
 
@@ -433,7 +433,7 @@ async def test_actual_aiohttp_close_cancellation_reports_real_dependency_state()
         return socket
     async with loopback_service(handler) as origin:
         async with CalderClient(origin, "synthetic", allow_loopback_http=True) as opened:
-            stream = await opened.stream("acct", "original")
+            stream = await opened.stream("acct", "ordinary_order", "original")
             closing = asyncio.create_task(stream.close())
             try:
                 await asyncio.wait_for(close_received.wait(), 2)

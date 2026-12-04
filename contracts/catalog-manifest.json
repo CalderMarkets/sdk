@@ -1,10 +1,12 @@
 {
   "files": {
-    "mcp-tools.json": "e344267db74efc1680510280c6da384223a94f88c84d4f377c558308af66ae0c",
-    "openapi.json": "0222c17586eb984a527297e31d013f95e3714bb3d0b6f7e7999a65b702fd5007"
+    "openapi.json": "56644424779ee5fa6aba0305679e95dd93386094f6af97ecca70b9e29f6c63bd",
+    "mcp-tools.json": "4fcba5ebd3f8700df9f8b9668605990ba89c5d8f748156344a5be9d5059524f8",
+    "stream.json": "4a9517a22ae3aff46f24e8b0bc968d851a6f109506a4d5ef19c56c2c0cbbdad1",
+    "responses.schema.json": "3b2ae2113e6ef1cba9106c2be214872dc8ef82ad4027a6b5e69ab15449a838b2"
   },
-  "operations": 7,
-  "paths": 7,
-  "scope": "SDK retained public interface subset; hosted consumer cutover requires separate verification",
-  "tools": 5
+  "operations": 8,
+  "paths": 8,
+  "tools": 3,
+  "scope": "Selected task-qualified v4 client interface"
 }

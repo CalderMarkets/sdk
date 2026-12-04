@@ -14,11 +14,8 @@ from .traversal import _positive_count
 if TYPE_CHECKING:
     from .client import CalderClient
 
-_READS = frozenset((
-    "read_v1_accounts__account_id__requests__request_key__get",
-    "read_timed_v1_accounts__account_id__timed_execution__request_key__get",
-))
-_CONNECTION = "agent_connection_check_v1_accounts__account_id__connection_check_get"
+_READS = frozenset(("read_request",))
+_CONNECTION = "check_connection"
 
 
 @dataclass(frozen=True, slots=True)

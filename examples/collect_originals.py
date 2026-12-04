@@ -1,4 +1,5 @@
 """Explicit finite reads: ordered facts, completion order and partial deadline."""
+from examples.typed_configuration import receipt_for, error_receipt
 import asyncio
 import json
 
@@ -9,11 +10,11 @@ from calder_markets.testing import HttpStep, scripted_client
 
 def original_reads():
     return (
-        prepare_operation("read_v1_accounts__account_id__requests__request_key__get",
-                          path_parameters={"account_id": "example-account", "request_key": "original-a"}),
-        prepare_operation("read_timed_v1_accounts__account_id__timed_execution__request_key__get",
-                          path_parameters={"account_id": "example-account", "request_key": "original-b"}),
-        prepare_operation("agent_connection_check_v1_accounts__account_id__connection_check_get",
+        prepare_operation("read_request",
+                          path_parameters={**{"account_id": "example-account", "request_key": "original-a"}, "task": "ordinary_order"}),
+        prepare_operation("read_request",
+                          path_parameters={**{"account_id": "example-account", "request_key": "original-b"}, "task": "timed"}),
+        prepare_operation("check_connection",
                           path_parameters={"account_id": "example-account"}),
     )
 
@@ -23,9 +24,9 @@ async def demonstrate():
     a_started, b_started, b_returned = asyncio.Event(), asyncio.Event(), asyncio.Event()
     a_release, b_release = asyncio.Event(), asyncio.Event()
     fixture = scripted_client((
-        HttpStep(operations[0], {"example": "common"}, started=a_started, release=a_release),
-        HttpStep(operations[1], {"example": "timed"}, started=b_started, release=b_release),
-        HttpStep(operations[2], {}, status_code=403, started=b_returned),
+        HttpStep(operations[0], receipt_for(operations[0]), started=a_started, release=a_release),
+        HttpStep(operations[1], receipt_for(operations[1]), started=b_started, release=b_release),
+        HttpStep(operations[2], error_receipt(), status_code=403, started=b_returned),
     ))
     async with fixture as client:
         task = asyncio.create_task(collect_reads(client, operations, concurrency=2, timeout=2))
@@ -52,8 +53,8 @@ async def partial_deadline():
     operations = original_reads()
     # Only admitted requests are scripted; an erroneous extra send is a mismatch.
     fixture = scripted_client((
-        HttpStep(operations[0], {"example": "accepted"}),
-        HttpStep(operations[1], {}, release=asyncio.Event()),
+        HttpStep(operations[0], receipt_for(operations[0])),
+        HttpStep(operations[1], receipt_for(operations[1]), release=asyncio.Event()),
     ))
     async with fixture as client:
         results = await collect_reads(client, operations, concurrency=1, timeout=0.05)

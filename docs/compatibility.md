@@ -2,13 +2,13 @@
 
 The finite [HTTP contract](../contracts/openapi.json), [hosted tool declarations](../contracts/mcp-tools.json) and [snapshot schema](../contracts/responses.schema.json) describe the supported HTTP, MCP and stream request and response shapes. Check these against the serving system when integrating; the SDK does not negotiate server versions.
 
-Decimal strings are not normalized. Omission and explicit null remain different. Local structural checks do not apply numeric financial policy or insert defaults. Timed terms preserve the existing slices and seconds declaration; consumers must supply supported terms and the server must enforce its existing admission rules.
+Decimal strings are not normalized. Omission and explicit null remain different. Local structural checks do not apply numeric financial policy or insert defaults. Timed terms require explicit slice_count and interval_seconds; consumers must supply supported terms and the server must enforce its existing admission rules.
 
 Prepared operations retain no bearer or origin. Keep the client/grant account scope consistent with the original request. Check the installed package and application against the serving contract. Unknown operation IDs and unsupported input shapes fail local validation before transport; the SDK does not convert them or silently submit them.
 
 ## Coordinated reads
 
-The finite terminal commands and scalar utilities compose the seven
+The finite terminal commands and scalar utilities compose the eight
 HTTP operations and common-request streams. These client-side compositions use
 the declared financial schemas and normal client constructors, preserve one-send
 behavior and require no additional hosted tools or runtime dependencies. Common-stream observation stays separate from timed reconciliation.

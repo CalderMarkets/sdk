@@ -1,4 +1,5 @@
 """Follow intermediate common/timed reads with an explicit caller predicate."""
+from examples.typed_configuration import receipt_for, error_receipt
 import asyncio
 import json
 
@@ -10,15 +11,19 @@ from examples.collect_originals import original_reads
 
 def selected_by_application(index: int, result: ExecutionResult) -> bool:
     # These are this example's synthetic fields, not SDK terminal-state rules.
-    return isinstance(result.data, dict) and result.data.get("example_done") is True
+    if not isinstance(result.data, dict):
+        return False
+    worker = result.data.get("worker")
+    return (isinstance(worker, dict) and worker.get("availability") == "reported"
+            and worker.get("state") == "completed")
 
 
 async def demonstrate():
     a, b, _ = original_reads()
     fixture = scripted_client((
-        HttpStep(a, {"example_done": False, "amount": "0.0100"}),
-        HttpStep(b, {}, status_code=403),
-        HttpStep(a, {"example_done": True, "amount": "0.0200"}),
+        HttpStep(a, receipt_for(a ,quantity="0.0100")),
+        HttpStep(b, error_receipt(), status_code=403),
+        HttpStep(a, receipt_for(a ,quantity="0.0200", worker="completed")),
     ))
     delivered = []
     async with fixture as client:
@@ -35,7 +40,7 @@ async def demonstrate():
 
 async def stop_early():
     a, b, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {"example_done": False}),))
+    fixture = scripted_client((HttpStep(a, receipt_for(a)),))
     async with fixture as client:
         async with monitor_reads(client, (a, b), done=selected_by_application,
                                  interval=1, concurrency=1, timeout=2, max_samples=8) as samples:

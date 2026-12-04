@@ -1,4 +1,5 @@
 """One ordinary synchronous app: collect, value changes, streams, retained read."""
+from examples.typed_configuration import receipt_for, error_receipt
 import json
 from calder_markets import CalderSyncClient, RequestOptions
 from calder_markets.testing import (BodyChunk, RawBody, HttpConversation, HttpStep,
@@ -13,16 +14,16 @@ from examples.sync_group_common_streams import group_application
 
 def run_application(client, originals):
     """Borrow the exact public production interface; own no loop or fixture."""
-    options = RequestOptions(1, 256)
+    options = RequestOptions(1, 65536)
     collection = collect_application(client, originals, concurrency=2, timeout=2, options=options)
     changes = []
-    with client.observe_read_values(originals, pointers=("/amount",), done=selected_by_application,
+    with client.observe_read_values(originals, pointers=("/intent/terms/quantity",), done=selected_by_application,
                                     interval=0.01, concurrency=2, timeout=2, max_samples=8,
                                     max_value_bytes=64, max_total_bytes=128, options=options) as events:
         for event in events:
             changes.append(event_fact(event))
-    grouped = group_application(client, (("example-account", "original-a"),
-                                         ("example-account", "common-c")), originals[0],
+    grouped = group_application(client, (("example-account", "ordinary_order", "original-a"),
+                                         ("example-account", "ordinary_order", "common-c")), originals[0],
                                 failure_policy="isolate")
     return {"collection": collection, "changes": changes, "grouped": grouped}
 
@@ -30,15 +31,15 @@ def run_application(client, originals):
 def demonstrate():
     a, b, _ = original_reads()
     owner = scripted_sync_client(http_conversations=(
-        HttpConversation((HttpStep(a, {"amount": "0.0000"}), HttpStep(a, {"amount": "0.0100"}),
-                          HttpStep(a, {"amount": "0.0200"}),
-                          HttpStep(a, {"amount": "0.0200", "example_done": True}),
-                          HttpStep(a, raw=RawBody((BodyChunk(b'{"retained":'), BodyChunk(b'true}')))))),
+        HttpConversation((HttpStep(a, receipt_for(a ,quantity="0.0000")), HttpStep(a, receipt_for(a ,quantity="0.0100")),
+                          HttpStep(a, receipt_for(a ,quantity="0.0200")),
+                          HttpStep(a, receipt_for(a ,quantity="0.0200", worker="completed")),
+                          HttpStep(a, raw=RawBody((BodyChunk(json.dumps(receipt_for(a)).encode()),))))),
         HttpConversation((HttpStep(b, raw=RawBody((BodyChunk(b'invalid-json'),))),
-                          HttpStep(b, {}, status_code=403))),
+                          HttpStep(b, error_receipt(), status_code=403))),
     ), common_streams=(
-        CommonStreamScript("example-account", "original-a", (StreamFrame("text", frame("original-a")),)),
-        CommonStreamScript("example-account", "common-c", (StreamFrame("text", frame("common-c")),)),
+        CommonStreamScript("example-account", "ordinary_order", "original-a", (StreamFrame("text", frame("original-a")),)),
+        CommonStreamScript("example-account", "ordinary_order", "common-c", (StreamFrame("text", frame("common-c")),)),
     ))
     with owner as client:
         if type(client) is not CalderSyncClient:

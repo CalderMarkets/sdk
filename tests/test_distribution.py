@@ -2,6 +2,7 @@
 
 Consumer checks run in fresh environments outside the source checkout.
 """
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 from email.parser import BytesParser
 import hashlib
 import json
@@ -24,7 +25,8 @@ SDIST_SOURCES = {'contracts/mcp-tools.json', 'docs/agent-guide.md', 'docs/compat
 RUNTIME_MODULES |= {'testing.py', '_cohort.py', 'collection.py', 'stream_groups.py', 'monitoring.py'}
 SDIST_SOURCES |= {'calder_markets/stream_groups.py', 'examples/group_common_streams.py', 'calder_markets/monitoring.py', 'examples/follow_originals.py', 'calder_markets/_cohort.py', 'tests/test_stream_groups.py', 'tests/test_collection.py', 'tests/test_testing.py', 'tests/test_monitoring.py', 'tests/test_expansion_sync.py', 'calder_markets/collection.py', 'tests/test_cohort.py', 'calder_markets/testing.py', 'docs/coordinated-reads.md', 'examples/collect_originals.py'}
 
-RUNTIME_MODULES |= {"read_values.py"}
+RUNTIME_MODULES |= {"read_values.py", "stream.json"}
+SDIST_SOURCES |= {"calder_markets/stream.json", "contracts/stream.json"}
 SDIST_SOURCES |= {'tests/test_testing_sync.py', 'examples/sync_follow_originals.py', 'examples/select_read_values.py', 'tests/test_read_values.py', 'examples/sync_offline_application.py', 'tests/test_raw_testing.py', 'examples/sync_group_common_streams.py', 'tests/test_testing_conversations.py', 'examples/concurrent_original_conversations.py', 'examples/sync_collect_originals.py', 'examples/observe_read_values.py', 'examples/sync_read_values.py', 'tests/test_cli_readset.py', 'examples/handle_raw_response.py', 'examples/cancel_raw_response.py', 'calder_markets/read_values.py'}
 
 
@@ -118,7 +120,9 @@ def run_sdist_consumer(artifact_directory):
         try:
             subprocess.run([str(executable), "-m", "pytest", "-q", "--junitxml=" + str(target / "sdist-tests.xml")],
                            cwd=source, env=environment, check=True)
-            subprocess.run([str(executable), "tests/test_distribution.py", "--consumer", str(target)],
+            subprocess.run([str(executable), "-c",
+                            "import runpy; runpy.run_path('tests/test_distribution.py', run_name='__main__')",
+                            "--consumer", str(target)],
                            cwd=source, env=environment, check=True)
         finally:
             # Preserve partial diagnostics even if the rebuilt consumer fails.
@@ -138,20 +142,20 @@ def installed_timed_journey():
     from calder_markets import CalderClient, CalderSyncClient, RequestOptions, prepare_operation, CalderTransportError
     assert "site-packages" in str(Path(calder_markets.__file__).resolve())
     assert importlib.metadata.version("aiohttp") == "3.14.4"
-    terms = {"trading_pair":"SOL-USD", "amount":"0.100000000000000001", "price":"100.0000", "slices":2, "interval_seconds":10}
+    terms = {"market_ref":{"symbol":"SOL-USD"}, "direction":"buy", "quantity":"0.100000000000000001", "limit_price":"100.0000", "slice_count":2, "interval_seconds":10}
     account, key = "original-account", "original-reference"
-    submit = prepare_operation("submit_timed_v1_accounts__account_id__timed_execution_post",
-        path_parameters={"account_id":account}, body={"request_key":key, "config":terms})
-    read = prepare_operation("read_timed_v1_accounts__account_id__timed_execution__request_key__get",
-        path_parameters={"account_id":account, "request_key":key})
+    submit = prepare_operation("start_timed",
+        path_parameters={"account_id":account}, body={"request_key":key, "configuration":terms})
+    read = prepare_operation("read_request",
+        path_parameters={**{"account_id":account, "request_key":key}, "task": "timed"})
     reviewed = submit.render()
-    terms["amount"] = "changed-after-freeze"
+    terms["quantity"] = "changed-after-freeze"
     assert submit.render() == reviewed
     captured = []
     async def handler(request):
         captured.append((request.method, request.path, await request.json() if request.can_read_body else None))
         assert request.headers["Authorization"] == "Bearer synthetic-installed"
-        return web.json_response({"request_key":key, "accepted_terms":reviewed["body"]})
+        return web.json_response(request_receipt(account, "timed", key, operation="submit" if request.method == "POST" else "read"))
     async def run():
         app = web.Application()
         app.router.add_route("*", "/{tail:.*}", handler)
@@ -173,9 +177,9 @@ def installed_timed_journey():
             await runner.cleanup()
     asyncio.run(run())
     assert [row[:2] for row in captured] == [
-        ("POST", "/v1/accounts/original-account/timed-execution"),
-        ("GET", "/v1/accounts/original-account/timed-execution/original-reference"),
-        ("GET", "/v1/accounts/original-account/timed-execution/original-reference")]
+        ("POST", "/v4/accounts/original-account/timed-orders"),
+        ("GET", "/v4/accounts/original-account/requests/timed/original-reference"),
+        ("GET", "/v4/accounts/original-account/requests/timed/original-reference")]
     assert captured[0][2] == reviewed["body"]
     print("Installed SDK checks passed")
 
@@ -199,6 +203,7 @@ def installed_expansion_journey():
     """Installed collection and stream checks outside the source checkout."""
     import asyncio
     import inspect
+    import json
     from unittest.mock import patch
     import calder_markets
     from calder_markets import (CalderSyncClient, CalderClientError, ExecutionResult,
@@ -207,15 +212,15 @@ def installed_expansion_journey():
     from calder_markets.testing import (HttpStep, CommonStreamScript, StreamFrame,
                                         ScriptMismatch, scripted_client)
     assert "site-packages" in str(Path(calder_markets.__file__).resolve())
-    a = prepare_operation("read_v1_accounts__account_id__requests__request_key__get",
-                          path_parameters={"account_id": "a", "request_key": "first"})
-    b = prepare_operation("read_timed_v1_accounts__account_id__timed_execution__request_key__get",
-                          path_parameters={"account_id": "a", "request_key": "second"})
-    wire = '{"mandate_id":"m","executor_id":"e","request_key":"first","state":"example","outcome":null,"reconciliation":null}'
+    a = prepare_operation("read_request",
+                          path_parameters={**{"account_id": "a", "request_key": "first"}, "task": "ordinary_order"})
+    b = prepare_operation("read_request",
+                          path_parameters={**{"account_id": "a", "request_key": "second"}, "task": "timed"})
+    wire = json.dumps(stream_receipt("a", "ordinary_order", "first"))
     async def run():
         started_a, started_b, release_a = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        fixture = scripted_client((HttpStep(a, {"n": 1}, started=started_a, release=release_a),
-                                   HttpStep(b, {"n": 2}, started=started_b)))
+        fixture = scripted_client((HttpStep(a, receipt_for(a), started=started_a, release=release_a),
+                                   HttpStep(b, receipt_for(b), started=started_b)))
         async with fixture as client:
             task = asyncio.create_task(collect_reads(client, (a, b), concurrency=2, timeout=2))
             await asyncio.wait_for(started_a.wait(), 1)
@@ -224,25 +229,25 @@ def installed_expansion_journey():
             release_a.set()
             values = await task
             assert [v.index for v in values] == [0, 1]
-            assert [v.value.data for v in values] == [{"n": 1}, {"n": 2}]
+            assert [v.value.data for v in values] == [receipt_for(a), receipt_for(b)]
         assert fixture.closed
-        fixture = scripted_client((HttpStep(a, {"last": False}), HttpStep(b, {}, status_code=403),
-                                   HttpStep(a, {"last": True})))
+        fixture = scripted_client((HttpStep(a, receipt_for(a)), HttpStep(b, {}, status_code=403),
+                                   HttpStep(a, receipt_for(a, worker="completed"))))
         async with fixture as client:
-            async with monitor_reads(client, (a, b), done=lambda i, r: r.data["last"],
+            async with monitor_reads(client, (a, b), done=lambda i, r: r.data["worker"]["state"] == "completed",
                                      interval=0.001, concurrency=1, timeout=2, max_samples=4) as samples:
                 values = [v async for v in samples]
             assert [v.outcome.index for v in values] == [0, 1, 0]
             assert isinstance(values[1].outcome.value, CalderClientError)
             assert values[-1].number == 2
-        fixture = scripted_client(common_streams=(CommonStreamScript("a", "first", (StreamFrame("text", wire),)),))
+        fixture = scripted_client(common_streams=(CommonStreamScript("a", "ordinary_order", "first", (StreamFrame("text", wire),)),))
         async with fixture as client:
-            async with group_request_snapshots(client, (("a", "first"),), timeout=1,
+            async with group_request_snapshots(client, (("a", "ordinary_order", "first"),), timeout=1,
                                                max_snapshots=1, failure_policy="isolate") as events:
                 sample = await anext(events)
                 assert sample.index == 0 and sample.value["request_key"] == "first"
         assert fixture.closed
-        mismatch = scripted_client((HttpStep(a, {}),))
+        mismatch = scripted_client((HttpStep(a, receipt_for(a)),))
         try:
             async with mismatch as client:
                 values = await collect_reads(client, (b,), concurrency=1, timeout=1)
@@ -252,13 +257,13 @@ def installed_expansion_journey():
         else:
             raise AssertionError("Normalized mismatch escaped final strict check")
         assert mismatch.closed
-        fixture = scripted_client((HttpStep(a, {"large": "x" * 50}),))
+        fixture = scripted_client((HttpStep(a, receipt_for(a)),))
         async with fixture as client:
             values = await collect_reads(client, (a,), concurrency=1, timeout=1,
                                          options=RequestOptions(max_response_bytes=8))
             assert isinstance(values[0].value, CalderClientError)
     asyncio.run(run())
-    fixture = scripted_client((HttpStep(a, {}),))
+    fixture = scripted_client((HttpStep(a, receipt_for(a)),))
     with patch("calder_markets.sync.CalderClient", return_value=fixture._client):
         sync = CalderSyncClient("https://offline.invalid", "synthetic")
     try:
@@ -291,41 +296,39 @@ def installed_supplement_journey():
     from calder_markets.testing import (BodyChunk, RawBody, HttpConversation, HttpStep, ScriptMismatch,
                                         CommonStreamScript, StreamFrame, scripted_client, scripted_sync_client)
     assert "site-packages" in str(Path(calder_markets.__file__).resolve())
-    a = prepare_operation("read_v1_accounts__account_id__requests__request_key__get",
-                          path_parameters={"account_id": "installed", "request_key": "a"})
-    b = prepare_operation("read_timed_v1_accounts__account_id__timed_execution__request_key__get",
-                          path_parameters={"account_id": "installed", "request_key": "b"})
+    a = prepare_operation("read_request",
+                          path_parameters={**{"account_id": "installed", "request_key": "a"}, "task": "ordinary_order"})
+    b = prepare_operation("read_request",
+                          path_parameters={**{"account_id": "installed", "request_key": "b"}, "task": "timed"})
     owner = scripted_sync_client(http_conversations=(
-        HttpConversation((HttpStep(a, {"x": None}), HttpStep(a, {"x": False}),
-                          HttpStep(a, {"x": False, "done": True}),
-                          HttpStep(a, raw=RawBody((BodyChunk(b'{"x":'), BodyChunk(b'"0.0100"}')))))),
+        HttpConversation((HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": None}})), HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": "0.0100"}})),
+                          HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": "0.0100"}}, worker="completed")),
+                          HttpStep(a, raw=RawBody((BodyChunk(json.dumps(receipt_for(a, observations={"accounting": {"pnl_quote": "0.0100"}})).encode()),))))),
         HttpConversation((HttpStep(b, raw=RawBody((BodyChunk(b'{'),))),))),
-        common_streams=(CommonStreamScript("installed", "a", (StreamFrame("text", json.dumps({
-            "mandate_id": "m", "executor_id": "e", "request_key": "a", "state": "opaque",
-            "outcome": None, "reconciliation": None})),)),))
+        common_streams=(CommonStreamScript("installed", "ordinary_order", "a", (StreamFrame("text", json.dumps(stream_receipt("installed", "ordinary_order", "a"))),)),))
     with owner as client:
         assert type(client) is CalderSyncClient
-        facts = client.collect_reads((a, b), concurrency=2, timeout=1, options=RequestOptions(0.5, 128))
-        assert facts[0].value.data == {"x": None} and isinstance(facts[1].value, CalderResponseError)
-        null = select_read_values(facts[0].value, ("/x", "/missing"), max_value_bytes=32, max_total_bytes=64)
+        facts = client.collect_reads((a, b), concurrency=2, timeout=1, options=RequestOptions(0.5, 4096))
+        assert facts[0].value.data == receipt_for(a, observations={"accounting": {"pnl_quote": None}}) and isinstance(facts[1].value, CalderResponseError)
+        null = select_read_values(facts[0].value, ("/observations/accounting/pnl_quote", "/missing"), max_value_bytes=32, max_total_bytes=64)
         assert null[0].present and null[0].value is None and not null[1].present
-        with client.observe_read_values((a,), pointers=("/x",), done=lambda i, r: r.data.get("done") is True,
+        with client.observe_read_values((a,), pointers=("/observations/accounting/pnl_quote",), done=lambda i, r: r.data["worker"]["state"] == "completed",
                                         interval=0.001, concurrency=1, timeout=1, max_samples=3,
                                         max_value_bytes=32, max_total_bytes=64) as events:
             changes = list(events)
         assert len(changes) == 2 and changes[0].initial and changes[-1].terminal
         assert changes[-1].changes == ()
-        with client.group_request_snapshots((("installed", "a"),), timeout=1, max_snapshots=2,
+        with client.group_request_snapshots((("installed", "ordinary_order", "a"),), timeout=1, max_snapshots=2,
                                              failure_policy="isolate") as events:
             assert next(events).index == 0
-        assert client.execute(a) == {"x": "0.0100"}
+        assert client.execute(a) == receipt_for(a, observations={"accounting": {"pnl_quote": '0.0100'}})
         client.close()
         assert owner.closed
     owner.assert_complete()
     assert len(owner.calls) == 5
     # A caught normalized mismatch and a caught manual-close assertion still
     # fail normal outer exit. No testing-private fields are read here.
-    mismatch = scripted_sync_client((HttpStep(a, {}),))
+    mismatch = scripted_sync_client((HttpStep(a, receipt_for(a)),))
     try:
         with mismatch as client:
             try:
@@ -344,15 +347,15 @@ def installed_supplement_journey():
     async def independent():
         started, release = asyncio.Event(), asyncio.Event()
         fixture = scripted_client(http_conversations=(HttpConversation((
-            HttpStep(a, raw=RawBody((BodyChunk(b'1', started=started, release=release),))), HttpStep(a, 2))),
-            HttpConversation((HttpStep(b, 3),))))
+            HttpStep(a, raw=RawBody((BodyChunk(json.dumps(receipt_for(a, observations={"cycle_number": 1})).encode(), started=started, release=release),))), HttpStep(a, receipt_for(a, observations={"cycle_number": 2})))),
+            HttpConversation((HttpStep(b, receipt_for(b, observations={"cycle_number": 3})),))))
         async with fixture as client:
             task = asyncio.create_task(client.execute(a))
             await asyncio.wait_for(started.wait(), 1)
-            assert await client.execute(b) == 3
-            assert await client.execute(a) == 2
+            assert await client.execute(b) == receipt_for(b, observations={"cycle_number": 3})
+            assert await client.execute(a) == receipt_for(a, observations={"cycle_number": 2})
             release.set()
-            assert await task == 1
+            assert await task == receipt_for(a, observations={"cycle_number": 1})
         assert fixture.closed
     asyncio.run(independent())
     print("Installed observation checks passed")
@@ -386,16 +389,15 @@ def observe(client: CalderSyncClient, operation: PreparedOperation) -> None:
     bodies = '''from calder_markets import prepare_operation
 from calder_markets.types.common import JSONValue, RecoveryBody
 
-legacy: JSONValue = {"request_key": "legacy", "config": {
-    "trading_pair": "SOL-USD", "amount": "0.1000", "price": "100.0000",
-    "slices": 2, "interval_seconds": 10,
+legacy: JSONValue = {"request_key": "legacy", "configuration": {
+    "market_ref": {"symbol": "SOL-USD"}, "direction": "buy", "quantity": "0.1000", "limit_price": "100.0000",
+    "slice_count": 2, "interval_seconds": 10,
 }}
-prepare_operation("submit_timed_v1_accounts__account_id__timed_execution_post",
+prepare_operation("start_timed",
                   path_parameters={"account_id": "caller-account"}, body=legacy)
 recovery: RecoveryBody = {"receipt_id": "00000000-0000-4000-8000-000000000001"}
-prepare_operation("recovery_v1_accounts__account_id__requests__request_key__recovery__operation__post",
-                  path_parameters={"account_id": "caller-account", "request_key": "caller-limit-7",
-                                   "operation": "read"}, body=recovery)
+prepare_operation("read_recovery",
+                  path_parameters={"account_id": "caller-account", "request_key": "caller-limit-7"}, body=recovery)
 '''
     cases = {
         "readme_lifecycle": (lifecycle, None),
@@ -454,13 +456,13 @@ def run_consumer(artifact_directory):
                      ("installed_timed_journey", "installed_expansion_journey", "installed_supplement_journey")]
         assert len(functions) == 3
         recipe = consumer/"journey.py"
-        recipe.write_text("from pathlib import Path\n" + "\n".join(ast.unparse(function) for function in functions) +
+        recipe.write_text("from pathlib import Path\nfrom examples.typed_configuration import receipt_for, request_receipt, stream_receipt\n" + "\n".join(ast.unparse(function) for function in functions) +
                           "\ninstalled_timed_journey()\ninstalled_expansion_journey()\ninstalled_supplement_journey()\n")
         environment = os.environ.copy()
         environment["PYTHONPATH"] = os.environ.get("CALDER_NETWORK_GUARD", "")
+        shutil.copytree(ROOT/"examples", consumer/"examples", ignore=shutil.ignore_patterns("__pycache__"))
         typed_receipt = run_installed_type_consumers(executable, consumer, environment, directory)
         subprocess.run([str(executable), str(recipe)], cwd=consumer, env=environment, check=True)
-        shutil.copytree(ROOT/"examples", consumer/"examples", ignore=shutil.ignore_patterns("__pycache__"))
         for module in ("offline_workflow", "collect_originals", "follow_originals", "group_common_streams",
                        "select_read_values", "observe_read_values", "sync_read_values", "handle_raw_response",
                        "cancel_raw_response", "concurrent_original_conversations", "sync_offline_application",

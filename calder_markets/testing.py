@@ -13,7 +13,7 @@ from ._cohort import _cleanup, _finite
 from .client import CalderClient
 from .preparation import OMITTED, Omitted, PreparedOperation, _execution_parts
 from .serialization import segment, to_wire
-from .types.common import JSONValue
+from .types.common import JSONValue, StreamTask
 
 
 class ScriptMismatch(AssertionError):
@@ -135,11 +135,14 @@ class StreamFrame:
 @dataclass(frozen=True, slots=True)
 class CommonStreamScript:
     account_id: str = field(repr=False)
+    task: StreamTask = field(repr=False)
     request_key: str = field(repr=False)
     frames: Sequence[StreamFrame] = field(repr=False)
 
     def __post_init__(self) -> None:
         segment(self.account_id, 256)
+        if self.task not in ("ordinary_order", "market_making"):
+            raise ValueError("Explicit supported stream task required")
         segment(self.request_key)
         frames = _finite(self.frames)
         if any(type(frame) is not StreamFrame for frame in frames):
@@ -416,7 +419,7 @@ class _ScriptedFixture:
         for stream in streams:
             if type(stream) is not CommonStreamScript:
                 raise TypeError("CommonStreamScript required")
-            path = f"/v1/accounts/{segment(stream.account_id, 256)}/requests/{segment(stream.request_key)}/stream"
+            path = f"/v4/accounts/{segment(stream.account_id, 256)}/requests/{stream.task}/{segment(stream.request_key)}/stream"
             routes.append((path, tuple(stream.frames)))
         self._streams = tuple(routes)
         self._position = 0

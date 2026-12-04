@@ -99,10 +99,24 @@ class ScopedTransport:
                 status = response.status
                 if not 200 <= status < 300:
                     failure = status_error(status)
+                    # A valid bounded error contributes only closed enum metadata.
+                    try:
+                        from .validation import _validate
+                        await _bounded_body(response, min(65536, options.max_response_bytes)
+                                            if options is not None and options.max_response_bytes is not None else 65536)
+                        error_data = await response.json()
+                        if not _validate({"$ref": "#/components/schemas/ErrorResponse"}, error_data):
+                            failure.code = error_data["error"]["code"]
+                            failure.next_action = error_data["error"].get("next_action")
+                        del error_data
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        pass
                 else:
                     try:
-                        if options is not None and options.max_response_bytes is not None:
-                            await _bounded_body(response, options.max_response_bytes)
+                        await _bounded_body(response, options.max_response_bytes
+                                            if options is not None and options.max_response_bytes is not None else 2**20)
                         data = await response.json()
                         # Prepared results detach once inside the safe boundary.
                         # Legacy direct calls retain the original decoded object.

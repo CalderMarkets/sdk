@@ -1,5 +1,9 @@
 """Safe client failures: status is useful context; remote bodies are not."""
 
+from typing import Literal, TypeAlias
+
+ErrorCode: TypeAlias = Literal["invalid_request", "unauthorized", "not_found", "source_unavailable", "projection_unavailable", "outcome_unknown", "stop_outcome_unknown", "request_conflict", "risk_rejected"]
+NextAction: TypeAlias = Literal["read_same_original", "reconcile", "contact_operator", "correct_request"]
 
 class CalderClientError(Exception):
     """Compatible failure base. A failed write can have an unknown outcome."""
@@ -7,6 +11,8 @@ class CalderClientError(Exception):
     def __init__(self, status: int | None = None):
         self.status = status
         self.elapsed_seconds: float | None = None
+        self.code: ErrorCode | None = None
+        self.next_action: NextAction | None = None
         super().__init__("Calder request failed" + (f" ({status})" if status else ""))
 
 
@@ -47,7 +53,7 @@ class CalderTimeoutError(CalderTransportError):
 
 
 class CalderResponseError(CalderClientError):
-    """A successful response could not be decoded as JSON."""
+    """A successful response could not be decoded or validated as a public receipt."""
 
     category = "response"
 
@@ -75,7 +81,7 @@ def status_error(status: int) -> CalderStatusError:
     return CalderStatusError(status)
 
 
-class CalderParseError(CalderClientError):
+class CalderParseError(CalderResponseError):
     """A named structural profile failed; no input values are retained."""
 
     def __init__(self, location: str, category: str):

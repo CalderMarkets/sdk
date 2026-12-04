@@ -7,13 +7,16 @@ import pytest
 from calder_markets import CalderClientError, CalderPollingTimeout, CalderStreamError
 from calder_markets.stream_groups import group_request_snapshots
 from calder_markets.testing import CommonStreamScript, StreamFrame, scripted_client
-from examples.group_common_streams import demonstrate, frame
+from examples.group_common_streams import demonstrate, frame as example_frame
+
+def frame(key):
+    return example_frame(key, account="acct")
 
 
 @pytest.mark.asyncio
 async def test_fixture_error_does_not_close_successful_sibling():
     result = await demonstrate()
-    assert result == {"events": [{"index": 1, "error": True}, {"index": 0, "state": "example"}],
+    assert result == {"events": [{"index": 1, "error": True}, {"index": 0, "state": "active"}],
                       "closed": True}
 
 
@@ -44,7 +47,7 @@ class OpenClient:
         self.fail_b = False
         self.late_b = False
 
-    async def stream(self, account_id, key):
+    async def stream(self, account_id, task, key):
         if key == "a":
             return self.a
         self.b_started.set()
@@ -64,7 +67,7 @@ class OpenClient:
 async def test_a_opens_b_handshake_fails_with_exact_sibling_policy(policy):
     client = OpenClient()
     client.fail_b = True
-    async with group_request_snapshots(client, (("acct", "a"), ("acct", "b")),
+    async with group_request_snapshots(client, (("acct", "ordinary_order", "a"), ("acct", "ordinary_order", "b")),
                                        timeout=2, max_snapshots=2, failure_policy=policy) as events:
         task = asyncio.create_task(anext(events))
         await asyncio.wait_for(client.a.receiving.wait(), 1)
@@ -87,7 +90,7 @@ async def test_a_opens_b_handshake_fails_with_exact_sibling_policy(policy):
 async def test_ready_a_delivers_while_b_handshake_is_pending_and_late_b_closes():
     client = OpenClient()
     client.late_b = True
-    async with group_request_snapshots(client, (("acct", "a"), ("acct", "b")),
+    async with group_request_snapshots(client, (("acct", "ordinary_order", "a"), ("acct", "ordinary_order", "b")),
                                        timeout=2, max_snapshots=3, failure_policy="isolate") as events:
         task = asyncio.create_task(anext(events))
         await asyncio.wait_for(client.a.receiving.wait(), 1)
@@ -103,7 +106,7 @@ async def test_ready_a_delivers_while_b_handshake_is_pending_and_late_b_closes()
 async def test_external_cancellation_closes_late_acquisition_without_emission():
     client = OpenClient()
     client.late_b = True
-    async with group_request_snapshots(client, (("acct", "a"), ("acct", "b")),
+    async with group_request_snapshots(client, (("acct", "ordinary_order", "a"), ("acct", "ordinary_order", "b")),
                                        timeout=2, max_snapshots=3, failure_policy="isolate") as events:
         task = asyncio.create_task(anext(events))
         await asyncio.wait_for(client.a.receiving.wait(), 1)
@@ -119,7 +122,7 @@ async def test_external_cancellation_closes_late_acquisition_without_emission():
 async def test_group_deadline_closes_pending_and_late_openers():
     client = OpenClient()
     client.late_b = True
-    async with group_request_snapshots(client, (("acct", "a"), ("acct", "b")),
+    async with group_request_snapshots(client, (("acct", "ordinary_order", "a"), ("acct", "ordinary_order", "b")),
                                        timeout=0.03, max_snapshots=3, failure_policy="isolate") as events:
         with pytest.raises(CalderPollingTimeout):
             await anext(events)
@@ -129,11 +132,11 @@ async def test_group_deadline_closes_pending_and_late_openers():
 @pytest.mark.asyncio
 async def test_wrong_key_isolated_and_no_implicit_eof():
     fixture = scripted_client(common_streams=(
-        CommonStreamScript("acct", "a", (StreamFrame("text", frame("wrong")),)),
-        CommonStreamScript("acct", "b", (StreamFrame("text", frame("b")),)),
+        CommonStreamScript("acct", "ordinary_order", "a", (StreamFrame("text", frame("wrong")),)),
+        CommonStreamScript("acct", "ordinary_order", "b", (StreamFrame("text", frame("b")),)),
     ))
     async with fixture as client:
-        async with group_request_snapshots(client, (("acct", "a"), ("acct", "b")),
+        async with group_request_snapshots(client, (("acct", "ordinary_order", "a"), ("acct", "ordinary_order", "b")),
                                            timeout=1, max_snapshots=2, failure_policy="isolate") as events:
             values = [value async for value in events]
             assert values[0].index == 0 and isinstance(values[0].value, CalderStreamError)
@@ -165,7 +168,7 @@ async def test_ready_sibling_is_not_starved_by_always_ready_source():
     client.b.receive = receive_b
     client.b_release.set()
     client.a.release.set()
-    async with group_request_snapshots(client, (("acct", "a"), ("acct", "b")),
+    async with group_request_snapshots(client, (("acct", "ordinary_order", "a"), ("acct", "ordinary_order", "b")),
                                        timeout=2, max_snapshots=3, failure_policy="isolate") as events:
         first = await anext(events)
         assert first.index == 0

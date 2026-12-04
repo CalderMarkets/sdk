@@ -1,30 +1,34 @@
-"""Timed limit execution and original-handle reads, stops and recovery."""
+"""Selected task-qualified read/stop, timed submission and original recovery."""
 from typing import Any
-from uuid import UUID
-
 from . import Resource
-from ..types.execution import LimitTWAPRequest
+from ..preparation import prepare_operation
+from ..serialization import to_wire
+from ..types.common import ReadTask, StopTask, RecoveryOperation
+from ..types.execution import PolicyTimed
+from ..types.responses import RequestSnapshot, RecoveryResponse
 
 
 class OrdersResource(Resource):
+    async def read(self, account_id: str, task: ReadTask, request_key: str) -> RequestSnapshot:
+        prepared = prepare_operation("read_request", path_parameters={"account_id": account_id, "task": task, "request_key": request_key})
+        return await self._perform(prepared, account_id=account_id, task=task, request_key=request_key)
 
-    async def read(self, account_id: str, request_key: str) -> Any:
-        return await self._read(account_id, "requests", request_key)
+    async def stop(self, account_id: str, task: StopTask, request_key: str) -> RequestSnapshot:
+        prepared = prepare_operation("stop_request", path_parameters={"account_id": account_id, "task": task, "request_key": request_key})
+        return await self._perform(prepared, account_id=account_id, task=task, request_key=request_key)
 
-    async def stop(self, account_id: str, request_key: str) -> Any:
-        return await self._stop(account_id, "requests", request_key)
+    async def recovery(self, account_id: str, request_key: str, operation: RecoveryOperation, receipt_id: str) -> RecoveryResponse:
+        if operation not in ("capture", "attach", "read", "stop"):
+            raise ValueError("Explicit recovery operation required")
+        prepared = prepare_operation(operation + "_recovery", path_parameters={"account_id": account_id, "request_key": request_key}, body={"receipt_id": receipt_id})
+        return await self._perform(prepared, account_id=account_id, request_key=request_key, receipt_id=receipt_id)
 
-    async def recovery(self, account_id: str, request_key: str, operation: str, receipt_id: str) -> Any:
-        if operation not in ("capture", "attach", "read", "stop") or str(UUID(receipt_id)) != receipt_id:
-            raise ValueError("Explicit original recovery operation/reference required")
-        path = self.request_path(account_id, "requests", request_key) + "/recovery/" + operation
-        return await self._ready().request("POST", path, {"receipt_id": receipt_id})
+    async def submit_timed(self, account_id: str, request_key: str, config: PolicyTimed | dict[str, Any]) -> RequestSnapshot:
+        prepared = prepare_operation("start_timed", path_parameters={"account_id": account_id}, body={"request_key": request_key, "configuration": to_wire(config)})
+        return await self._perform(prepared, account_id=account_id, task="timed", request_key=request_key)
 
-    async def submit_timed(self, account_id: str, request_key: str, config: LimitTWAPRequest | dict[str, Any]) -> Any:
-        return await self._canonical("submit_timed_v1_accounts__account_id__timed_execution_post", account_id, request_key, config)
+    async def read_timed(self, account_id: str, request_key: str) -> RequestSnapshot:
+        return await self.read(account_id, "timed", request_key)
 
-    async def read_timed(self, account_id: str, request_key: str) -> Any:
-        return await self._read(account_id, "timed-execution", request_key)
-
-    async def stop_timed(self, account_id: str, request_key: str) -> Any:
-        return await self._stop(account_id, "timed-execution", request_key)
+    async def stop_timed(self, account_id: str, request_key: str) -> RequestSnapshot:
+        return await self.stop(account_id, "timed", request_key)

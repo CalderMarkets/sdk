@@ -11,7 +11,7 @@ import pytest
 
 from calder_markets import cli, CalderSyncClient, prepare_operation
 from test_preparation import READ
-STATE = "agent_connection_check_v1_accounts__account_id__connection_check_get"
+STATE = "check_connection"
 
 
 def invoke(monkeypatch, arguments, value=""):
@@ -32,11 +32,11 @@ def test_offline_commands_do_not_read_environment_or_construct_client(monkeypatc
             return super().get(key, *args)
     monkeypatch.setattr(os, "environ", Unreadable())
     monkeypatch.setattr(cli, "CalderSyncClient", lambda *a, **kw: pytest.fail("offline client construction"))
-    status, out, err = invoke(monkeypatch, ["validate", "--schema", "RecoveryBody", "--input", "-"], '{"receipt_id":"original"}')
+    status, out, err = invoke(monkeypatch, ["validate", "--schema", "RecoveryBody", "--input", "-"], '{"receipt_id":"00000000-0000-0000-0000-000000000001"}')
     assert status == 0 and json.loads(out) == {"valid": True} and not err
-    envelope = {"path_parameters": {"account_id": "acct", "request_key": "original"}}
+    envelope = {"path_parameters": {"account_id": "acct", "task": "ordinary_order", "request_key": "original"}}
     status, out, err = invoke(monkeypatch, ["prepare", "--operation", READ, "--input", "-"], json.dumps(envelope))
-    assert status == 0 and json.loads(out)["path"] == "/v1/accounts/acct/requests/original" and not err
+    assert status == 0 and json.loads(out)["path"] == "/v4/accounts/acct/requests/ordinary_order/original" and not err
 
 
 @pytest.mark.parametrize("arguments,value", [
@@ -44,11 +44,11 @@ def test_offline_commands_do_not_read_environment_or_construct_client(monkeypatc
     (["prepare", "--operation", READ, "--input", "-"], '{"path_parameters":[],"body":null}'),
     (["validate", "--schema", "RecoveryBody", "--input", "-"], 'not-json-sensitive'),
     (["validate", "--schema", "RecoveryBody", "--input", "-"], '{"receipt_id":NaN}'),
-    (["read", "--operation", READ, "--account-id", "acct", "--request-key", "original", "--offset", "0"], ''),
-    (["read", "--operation", STATE, "--account-id", "acct", "--request-key", "unused"], ''),
+    (["read", "--operation", READ, "--account-id", "acct", "--request-key", "original", "--task", "ordinary_order", "--offset", "0"], ''),
+    (["read", "--operation", STATE, "--account-id", "acct", "--request-key", "unused", "--task", "ordinary_order"], ''),
     (["read", "--operation", READ, "--account-id", "acct"], ''),
     (["read", "--operation", "submit_v1_mandates_post", "--account-id", "acct"], ''),
-    (["watch", "--account-id", "acct", "--request-key", "original", "--timeout", "1"], ''),
+    (["watch", "--account-id", "acct", "--request-key", "original", "--task", "ordinary_order", "--timeout", "1"], ''),
     (["read", "--operation", STATE, "--account-id", "acct", "--timeout", "nan"], ''),
     (["read", "--operation", STATE, "--account-id", "acct", "--token", "secret-value"], ''),
 ])
@@ -61,7 +61,7 @@ def test_input_usage_and_unused_arguments_are_safe_json_failures(monkeypatch, ar
 
 
 def test_structural_issue_paths_do_not_echo_arbitrary_keys(monkeypatch):
-    status, out, err = invoke(monkeypatch, ["validate", "--schema", "RecoveryBody", "--input", "-"], '{"receipt_id":"x","private-key":"secret"}')
+    status, out, err = invoke(monkeypatch, ["validate", "--schema", "RecoveryBody", "--input", "-"], '{"receipt_id":"00000000-0000-0000-0000-000000000001","private-key":"secret"}')
     issue, = json.loads(err)["error"]["issues"]
     assert issue == {"path": ["*"], "code": "additional_property"}
     assert status == 2 and not out and "private" not in err and "secret" not in err
@@ -70,7 +70,7 @@ def test_structural_issue_paths_do_not_echo_arbitrary_keys(monkeypatch):
 def test_exact_cli_read_allowlist_matches_account_bound_public_contract():
     from calder_markets.preparation import _operations
     operations = _operations()
-    assert len(cli._READ_OPERATIONS) == 3
+    assert len(cli._READ_OPERATIONS) == 2
     assert all(operations[k]["method"] == "GET" and "/accounts/{account_id}/" in operations[k]["path"] for k in cli._READ_OPERATIONS)
     assert {k for k, v in operations.items() if v["method"] == "GET"} == cli._READ_OPERATIONS
 
@@ -88,10 +88,10 @@ def test_cli_read_dispatch_once_and_does_not_relax_http(monkeypatch):
             calls.append("closed")
         def execute(self, prepared, *, options):
             calls.append((prepared.render(), options.timeout))
-            return {"amount": "0.0100"}
+            return __import__("examples.typed_configuration", fromlist=["request_receipt"]).request_receipt("acct", "ordinary_order", "original")
     monkeypatch.setattr(cli, "CalderSyncClient", ReadClient)
-    status, out, err = invoke(monkeypatch, ["read", "--operation", READ, "--account-id", "acct", "--request-key", "original"])
-    assert status == 0 and json.loads(out) == {"amount": "0.0100"} and not err
+    status, out, err = invoke(monkeypatch, ["read", "--operation", READ, "--account-id", "acct", "--request-key", "original", "--task", "ordinary_order"])
+    assert status == 0 and json.loads(out) == __import__("examples.typed_configuration", fromlist=["request_receipt"]).request_receipt("acct", "ordinary_order", "original") and not err
     assert len(calls) == 3 and calls[-1] == "closed" and calls[1][1] == 150
     monkeypatch.setattr(cli, "CalderSyncClient", CalderSyncClient)
     monkeypatch.setenv("CALDER_ENDPOINT", "http://127.0.0.1:1")
@@ -111,17 +111,17 @@ def test_watch_output_failure_stops_pull_and_closes_before_return(monkeypatch, f
             return self
         def __exit__(self, *args):
             events.append("closed")
-        def consume_request_snapshots(self, account_id, request_key, callback, **kwargs):
+        def consume_request_snapshots(self, account_id, task, request_key, callback, **kwargs):
             events.append("first-pull")
             raise failure()
     monkeypatch.setattr(cli, "CalderSyncClient", WatchClient)
-    status, out, err = invoke(monkeypatch, ["watch", "--account-id", "acct", "--request-key", "original", "--max-snapshots", "3", "--timeout", "1"])
+    status, out, err = invoke(monkeypatch, ["watch", "--account-id", "acct", "--request-key", "original", "--task", "ordinary_order", "--max-snapshots", "3", "--timeout", "1"])
     assert status == expected and not out and not err and events == ["first-pull", "closed"]
 
 
 def test_module_subprocess_offline_and_invalid_commands(tmp_path):
     source = tmp_path / "input.json"
-    source.write_text('{"receipt_id":"original"}', encoding="utf-8")
+    source.write_text('{"receipt_id":"00000000-0000-0000-0000-000000000001"}', encoding="utf-8")
     environment = os.environ.copy()
     environment.pop("CALDER_ENDPOINT", None)
     environment.pop("CALDER_BEARER_TOKEN", None)

@@ -7,12 +7,13 @@ from typing import TYPE_CHECKING, Literal
 from ._cohort import _Cohort, _PullContext, _cleanup, _finite
 from .consumers import _close_observation, _correlate_snapshot, _open_stream
 from .errors import CalderClientError
-from .parsing import parse_request_snapshot
+from .parsing import parse_stream_receipt
+from .types.common import StreamTask
 from .polling import _Deadline, _positive
 from .serialization import segment
 from .streaming import RequestStream
 from .traversal import _positive_count
-from .types.responses import RequestSnapshot
+from .types.responses import StreamTaskResponse
 
 if TYPE_CHECKING:
     from .client import CalderClient
@@ -21,10 +22,10 @@ if TYPE_CHECKING:
 @dataclass(frozen=True, slots=True)
 class StreamSample:
     index: int
-    value: RequestSnapshot | CalderClientError = field(repr=False)
+    value: StreamTaskResponse | CalderClientError = field(repr=False)
 
 
-def group_request_snapshots(client: "CalderClient", identities: Sequence[tuple[str, str]], *,
+def group_request_snapshots(client: "CalderClient", identities: Sequence[tuple[str, StreamTask, str]], *,
                             timeout: float, max_snapshots: int,
                             failure_policy: Literal["isolate", "fail_fast"]) -> _PullContext[StreamSample]:
     """Open/receive independently; caller explicitly chooses sibling policy.
@@ -35,11 +36,13 @@ def group_request_snapshots(client: "CalderClient", identities: Sequence[tuple[s
     """
     selected = _finite(identities)
     for identity in selected:
-        if not isinstance(identity, (tuple, list)) or len(identity) != 2:
-            raise ValueError("Explicit account/key pairs required")
+        if not isinstance(identity, (tuple, list)) or len(identity) != 3:
+            raise ValueError("Explicit account/task/key triples required")
         segment(identity[0], 256)
-        segment(identity[1])
-    pairs = tuple((identity[0], identity[1]) for identity in selected)
+        if identity[1] not in ("ordinary_order", "market_making"):
+            raise ValueError("Explicit supported stream task required")
+        segment(identity[2])
+    pairs = tuple((identity[0], identity[1], identity[2]) for identity in selected)
     _positive_count(max_snapshots)
     _positive(timeout, "observation timeout")
     if failure_policy not in ("isolate", "fail_fast"):
@@ -47,12 +50,12 @@ def group_request_snapshots(client: "CalderClient", identities: Sequence[tuple[s
 
     async def iterate(deadline: _Deadline) -> AsyncGenerator[StreamSample, None]:
         streams: list[RequestStream | None] = [None] * len(pairs)
-        async def work(index: int) -> RequestSnapshot | CalderClientError:
-            account, key = pairs[index]
+        async def work(index: int) -> StreamTaskResponse | CalderClientError:
+            account, task, key = pairs[index]
             try:
                 stream = streams[index]
                 if stream is None:
-                    stream = await _open_stream(client, account, key, deadline)
+                    stream = await _open_stream(client, account, task, key, deadline)
                     streams[index] = stream
                 if owner.closed:
                     # An opener may return after cooperative cancellation.
@@ -60,8 +63,8 @@ def group_request_snapshots(client: "CalderClient", identities: Sequence[tuple[s
                     await _close_observation(None, stream, failure=True)
                     raise asyncio.CancelledError()
                 raw = await deadline.read(stream.receive)
-                snapshot = parse_request_snapshot(raw)
-                _correlate_snapshot(snapshot, key)
+                snapshot = parse_stream_receipt(raw)["request"]
+                _correlate_snapshot(snapshot, account, task, key)
                 deadline.remaining()
                 return snapshot
             except CalderClientError as error:

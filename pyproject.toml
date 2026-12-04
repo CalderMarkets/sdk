@@ -29,7 +29,7 @@ include-package-data = false
 packages = ["calder_markets", "calder_markets.resources", "calder_markets.types"]
 
 [tool.setuptools.package-data]
-calder_markets = ["py.typed", "openapi.json"]
+calder_markets = ["py.typed", "openapi.json", "stream.json"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

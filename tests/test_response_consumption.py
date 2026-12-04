@@ -1,4 +1,5 @@
 """Independent synthetic retained projections and connected read consumption."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 import asyncio
 from copy import deepcopy
 import json
@@ -15,24 +16,24 @@ from conftest import Reply, StreamConnection, text_frame
 
 
 def request_snapshot(controller=False):
-    common = dict(mandate_id="mandate", executor_id="exec", request_key="original", state="AMBIGUOUS",
-                  outcome=None, reconciliation={"opaque": [None, {"retained": True}]})
-    if controller:
-        return {**common, "policy": {"future": [1]}, "controller": None,
-                "coordinator_state": "RUNNING", "risk_released": False, "source": "sample"}
-    return {**common, "executor": None, "order_intents": [
-        {"client_order_id": "order", "state": "UNKNOWN", "exchange_order_id": None}]}
+    from examples.typed_configuration import request_receipt
+    return request_receipt("acct", "market_making" if controller else "ordinary_order", "original")
+
+
+def snapshot_frame(controller=False):
+    return {"contract_version": 4, "kind": "snapshot", "request": request_snapshot(controller)}
 
 
 @pytest.mark.parametrize("controller", [False, True])
 def test_snapshot_variants_do_not_require_each_other(controller):
     raw = request_snapshot(controller)
     result = parse_request_snapshot(raw)
-    assert result == raw
-    assert ("executor" in result) is not controller
-    assert ("policy" in result) is controller
-    raw["outcome"] = {"engine": {"future": [False, None]}}
-    assert parse_request_snapshot(raw)["outcome"] == raw["outcome"]
+    assert result == raw and result is not raw
+    assert result["task"] == ("market_making" if controller else "ordinary_order")
+    assert result["references"]["venue_order_id"] is None
+    raw["unknown"] = None
+    with pytest.raises(CalderParseError):
+        parse_request_snapshot(raw)
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), object(), {1: "bad"}])
@@ -50,7 +51,7 @@ def test_cyclic_unknown_input_and_deep_input_fail_with_safe_categories():
     raw["private"] = raw
     with pytest.raises(CalderParseError) as caught:
         parse_request_snapshot(raw)
-    assert caught.value.category == "acyclic_json"
+    assert caught.value.category == "contract"
     deep = request_snapshot()
     value = []
     for _ in range(2000):
@@ -58,7 +59,7 @@ def test_cyclic_unknown_input_and_deep_input_fail_with_safe_categories():
     deep["private"] = value
     with pytest.raises(CalderParseError) as caught:
         parse_request_snapshot(deep)
-    assert caught.value.category == "json_depth" and caught.value.__context__ is None
+    assert caught.value.category == "contract" and caught.value.__context__ is None
 
 
 class SnapshotReader:
@@ -82,7 +83,7 @@ def fake_clock(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bound", [1, 2])
 async def test_late_snapshot_resume_sample_bound_precedes_deadline(fake_clock, bound):
-    reader = SnapshotReader([request_snapshot(), request_snapshot(True)])
+    reader = SnapshotReader([snapshot_frame(), snapshot_frame(True)])
     snapshots = iter_request_snapshots(reader, max_snapshots=bound, timeout=1)
     await anext(snapshots)
     fake_clock.now = 2
@@ -110,3 +111,17 @@ async def test_independent_reader_timeout_is_not_adapter_deadline():
     with pytest.raises(TimeoutError) as caught:
         await anext(iterator)
     assert caught.value is error and not isinstance(caught.value, CalderPollingTimeout)
+
+
+@pytest.mark.parametrize("mutation", ["version", "task", "missing_intent", "nullable_worker", "partial_without_issue", "extra"])
+def test_closed_v4_receipt_conditions(mutation):
+    raw = request_snapshot()
+    if mutation == "version": raw["contract_version"] = 3
+    elif mutation == "task": raw["task"] = "grid"
+    elif mutation == "missing_intent": raw.pop("intent")
+    elif mutation == "nullable_worker": raw["worker"] = None
+    elif mutation == "partial_without_issue": raw["intent"] = {"availability": "partial", "terms": {}}
+    else: raw["unknown"] = "private-body-value"
+    with pytest.raises(CalderParseError) as caught:
+        parse_request_snapshot(raw)
+    assert "private-body-value" not in repr(vars(caught.value)) + str(caught.value)

@@ -23,8 +23,8 @@ from .preparation import PreparedOperation
 from .read_values import ReadValueEvent
 from .snapshots import iter_request_snapshots
 from .traversal import _positive_count
-from .types.common import JSONValue
-from .types.responses import RequestSnapshot
+from .types.common import JSONValue, StreamTask
+from .types.responses import StreamTaskResponse
 
 
 if TYPE_CHECKING:
@@ -225,7 +225,7 @@ class CalderSyncClient:
         return _OwnedIterator(self, samples)
 
     def group_request_snapshots(
-        self, identities: Sequence[tuple[str, str]], *, timeout: float, max_snapshots: int,
+        self, identities: Sequence[tuple[str, StreamTask, str]], *, timeout: float, max_snapshots: int,
         failure_policy: Literal["isolate", "fail_fast"],
     ) -> "_OwnedIterator[StreamSample]":
         self._check()
@@ -243,14 +243,14 @@ class CalderSyncClient:
         return _OwnedIterator(self, samples)
 
     def request_snapshots(
-        self, account_id: str, request_key: str, *, max_snapshots: int, timeout: float,
-    ) -> "_OwnedIterator[RequestSnapshot]":
+        self, account_id: str, task: StreamTask, request_key: str, *, max_snapshots: int, timeout: float,
+    ) -> "_OwnedIterator[StreamTaskResponse]":
         self._check()
         _positive_count(max_snapshots)
         # Validation before I/O; observation time starts on context entry.
         _Deadline(timeout)
-        async def snapshots(deadline: _Deadline) -> AsyncGenerator[RequestSnapshot, None]:
-            stream = await _open_stream(self._client, account_id, request_key, deadline)
+        async def snapshots(deadline: _Deadline) -> AsyncGenerator[StreamTaskResponse, None]:
+            stream = await _open_stream(self._client, account_id, task, request_key, deadline)
             iterator = None
             failure = False
             try:
@@ -258,19 +258,19 @@ class CalderSyncClient:
                     stream, max_snapshots=max_snapshots, timeout=deadline.remaining(),
                 )
                 async for snapshot in iterator:
-                    _correlate_snapshot(snapshot, request_key)
+                    _correlate_snapshot(snapshot, account_id, task, request_key)
                     yield snapshot
             except BaseException:
                 failure = True
                 raise
             finally:
                 await _close_observation(iterator, stream, failure)
-        def create() -> AsyncGenerator[RequestSnapshot, None]:
+        def create() -> AsyncGenerator[StreamTaskResponse, None]:
             return snapshots(_Deadline(timeout))
         return _OwnedIterator(self, create)
 
     def consume_request_snapshots(
-        self, account_id: str, request_key: str, callback: Callable[[RequestSnapshot], None], *,
+        self, account_id: str, task: StreamTask, request_key: str, callback: Callable[[StreamTaskResponse], None], *,
         max_snapshots: int, timeout: float,
     ) -> int:
         self._check()
@@ -280,10 +280,10 @@ class CalderSyncClient:
         deadline = _Deadline(timeout)
         completed = 0
         with self.request_snapshots(
-            account_id, request_key, max_snapshots=max_snapshots, timeout=deadline.remaining(),
+            account_id, task, request_key, max_snapshots=max_snapshots, timeout=deadline.remaining(),
         ) as snapshots:
             for snapshot in snapshots:
-                result = cast(Callable[[RequestSnapshot], object], callback)(snapshot)
+                result = cast(Callable[[StreamTaskResponse], object], callback)(snapshot)
                 if inspect.isawaitable(result):
                     if inspect.iscoroutine(result):
                         result.close()

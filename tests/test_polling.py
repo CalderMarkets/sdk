@@ -1,4 +1,5 @@
 """Controlled-clock observation, errors, deadlines and caller cancellation."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 import asyncio
 from collections import deque
 from types import SimpleNamespace
@@ -35,29 +36,29 @@ def clock(monkeypatch):
 
 
 def select_status(value):
-    return value.get("state")
+    return value.get("worker", {}).get("state")
 
 
 @pytest.mark.asyncio
 async def test_explicit_wait_only_repeats_successful_reads(client, sessions, clock):
-    final = {"state": "application-selected-final", "amount": "0.01000"}
+    final = request_receipt("acct", "ordinary_order", "original", quantity="0.01000", worker="completed")
     async with client:
         session = sessions[0]
-        session.replies.extend([Reply({"state": "first"}), Reply({"state": "second"}), Reply(final)])
-        result = await wait_for_request(client, "acct", "original", terminal_states={"application-selected-final"}, status=select_status, timeout=10, interval=2)
-        assert result is final
+        session.replies.extend([Reply(request_receipt("acct", "ordinary_order", "original", worker="created")), Reply(request_receipt("acct", "ordinary_order", "original", worker="active")), Reply(final)])
+        result = await wait_for_request(client, "acct", "ordinary_order", "original", terminal_states={"completed"}, status=select_status, timeout=10, interval=2)
+        assert result == final and result is not final
         assert clock.sleeps == [2, 2]
         assert [(s.method, s.url, s.body) for s in session.sent] == [
-            ("GET", "https://scoped.invalid/v1/accounts/acct/requests/original", None)
+            ("GET", "https://scoped.invalid/v4/accounts/acct/requests/ordinary_order/original", None)
         ] * 3
 
 
 @pytest.mark.asyncio
 async def test_terminal_first_result_does_not_sleep(client, sessions, clock):
     async with client:
-        sessions[0].replies.append(Reply({"state": "kept"}))
-        result = await wait_for_request(client, "acct", "r", terminal_states={"kept"}, status=select_status, timeout=4)
-        assert result == {"state": "kept"}
+        sessions[0].replies.append(Reply(request_receipt("acct", "ordinary_order", "r", worker="completed")))
+        result = await wait_for_request(client, "acct", "ordinary_order", "r", terminal_states={"completed"}, status=select_status, timeout=4)
+        assert result == request_receipt("acct", "ordinary_order", "r", worker="completed")
         assert clock.sleeps == []
         assert len(sessions[0].sent) == 1
 
@@ -65,9 +66,9 @@ async def test_terminal_first_result_does_not_sleep(client, sessions, clock):
 @pytest.mark.asyncio
 async def test_deadline_bounds_last_sleep_and_does_not_read_again(client, sessions, clock):
     async with client:
-        sessions[0].replies.extend([Reply({}), Reply({}), Reply({"unexpected": True})])
+        sessions[0].replies.extend([Reply(), Reply(), Reply({"unexpected": True})])
         with pytest.raises(CalderPollingTimeout):
-            await wait_for_request(client, "acct", "r", terminal_states={"done"}, status=select_status, timeout=3, interval=2)
+            await wait_for_request(client, "acct", "ordinary_order", "r", terminal_states={"completed"}, status=select_status, timeout=3, interval=2)
         assert clock.sleeps == [2, 1]
         assert len(sessions[0].sent) == 2
         assert len(sessions[0].replies) == 1
@@ -76,9 +77,9 @@ async def test_deadline_bounds_last_sleep_and_does_not_read_again(client, sessio
 @pytest.mark.asyncio
 async def test_rate_limit_does_not_trigger_next_poll(client, sessions, clock):
     async with client:
-        sessions[0].replies.extend([Reply(status=429), Reply({"state": "done"})])
+        sessions[0].replies.extend([Reply(status=429), Reply(request_receipt("acct", "ordinary_order", "r", worker="completed"))])
         with pytest.raises(CalderRateLimitError):
-            await wait_for_request(client, "acct", "r", terminal_states={"done"}, status=select_status, timeout=4)
+            await wait_for_request(client, "acct", "ordinary_order", "r", terminal_states={"completed"}, status=select_status, timeout=4)
         assert len(sessions[0].sent) == 1
         assert clock.sleeps == []
 
@@ -88,7 +89,7 @@ async def test_cancellation_in_read_propagates_without_stop(client, sessions, cl
     async with client:
         sessions[0].replies.append(asyncio.CancelledError())
         with pytest.raises(asyncio.CancelledError):
-            await wait_for_request(client, "acct", "r", terminal_states={"done"}, status=select_status, timeout=4)
+            await wait_for_request(client, "acct", "ordinary_order", "r", terminal_states={"completed"}, status=select_status, timeout=4)
         assert [s.method for s in sessions[0].sent] == ["GET"]
         assert clock.sleeps == []
 
@@ -98,9 +99,9 @@ async def test_selector_error_stops_without_followup(client, sessions, clock):
     def selector(_value):
         raise LookupError("unrecognized serving shape")
     async with client:
-        sessions[0].replies.append(Reply({}))
+        sessions[0].replies.append(Reply())
         with pytest.raises(LookupError):
-            await wait_for_request(client, "acct", "r", terminal_states={"done"}, status=selector, timeout=4)
+            await wait_for_request(client, "acct", "ordinary_order", "r", terminal_states={"completed"}, status=selector, timeout=4)
         assert len(sessions[0].sent) == 1
         assert clock.sleeps == []
 
@@ -115,7 +116,7 @@ async def test_invalid_bounds_fail_before_first_read(client, sessions, field, va
     kwargs = {"timeout": 5, "interval": 1, field: value}
     async with client:
         with pytest.raises(ValueError):
-            await wait_for_request(client, "acct", "r", terminal_states={"done"}, status=select_status, **kwargs)
+            await wait_for_request(client, "acct", "ordinary_order", "r", terminal_states={"completed"}, status=select_status, **kwargs)
         assert sessions[0].sent == []
 
 
@@ -124,7 +125,7 @@ async def test_invalid_bounds_fail_before_first_read(client, sessions, field, va
 async def test_terminal_labels_must_be_explicit_nonempty_collection(client, sessions, labels):
     async with client:
         with pytest.raises(ValueError):
-            await wait_for_request(client, "acct", "r", terminal_states=labels, status=select_status, timeout=5)
+            await wait_for_request(client, "acct", "ordinary_order", "r", terminal_states=labels, status=select_status, timeout=5)
         assert sessions[0].sent == []
 
 
@@ -133,14 +134,14 @@ async def test_outer_deadline_cancels_slow_read():
     started = asyncio.Event()
     stopped = asyncio.Event()
     class SlowReader:
-        async def read(self, account_id, request_key):
+        async def read(self, account_id, task, request_key):
             started.set()
             try:
                 await asyncio.Event().wait()
             finally:
                 stopped.set()
     with pytest.raises(CalderPollingTimeout):
-        await wait_for_request(SlowReader(), "acct", "r", terminal_states={"done"}, status=select_status, timeout=0.01)
+        await wait_for_request(SlowReader(), "acct", "ordinary_order", "r", terminal_states={"completed"}, status=select_status, timeout=0.01)
     assert started.is_set()
     assert stopped.is_set()
 
@@ -159,8 +160,8 @@ async def test_cancellation_during_interval_never_creates_background_read(client
         sleep=cancellable_sleep, wait_for=asyncio.wait_for, TimeoutError=asyncio.TimeoutError,
     ))
     async with client:
-        sessions[0].replies.extend([Reply({"state": "waiting"}), Reply({"state": "done"})])
-        task = asyncio.create_task(wait_for_request(client, "acct", "r", terminal_states={"done"}, status=select_status, timeout=10))
+        sessions[0].replies.extend([Reply(request_receipt("acct", "ordinary_order", "r", worker="active")), Reply(request_receipt("acct", "ordinary_order", "r", worker="completed"))])
+        task = asyncio.create_task(wait_for_request(client, "acct", "ordinary_order", "r", terminal_states={"completed"}, status=select_status, timeout=10))
         await asyncio.wait_for(sleep_entered.wait(), 1)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -173,14 +174,14 @@ async def test_cancellation_during_interval_never_creates_background_read(client
 
 @pytest.mark.asyncio
 async def test_terminal_label_collection_is_snapshotted(client, sessions, clock):
-    labels = {"selected-final"}
+    labels = {"completed"}
     def selector(value):
         labels.clear()
-        return value.get("state")
+        return value.get("worker", {}).get("state")
     async with client:
-        sessions[0].replies.append(Reply({"state": "selected-final"}))
-        result = await wait_for_request(client, "acct", "r", terminal_states=labels, status=selector, timeout=4)
-        assert result == {"state": "selected-final"}
+        sessions[0].replies.append(Reply(request_receipt("acct", "ordinary_order", "r", worker="completed")))
+        result = await wait_for_request(client, "acct", "ordinary_order", "r", terminal_states=labels, status=selector, timeout=4)
+        assert result == request_receipt("acct", "ordinary_order", "r", worker="completed")
         assert labels == set()
         assert clock.sleeps == []
         assert len(sessions[0].sent) == 1
@@ -234,7 +235,7 @@ async def test_wait_independent_protocol_timeout_baseline_reproduction_then_fix(
     error = TimeoutError("reader-owned")
     class Reader:
         calls = 0
-        async def read(self, account_id, request_key):
+        async def read(self, account_id, task, request_key):
             self.calls += 1
             raise error
     if baseline:
@@ -244,12 +245,12 @@ async def test_wait_independent_protocol_timeout_baseline_reproduction_then_fix(
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         with pytest.raises(CalderPollingTimeout) as caught:
-            await module.wait_for_request(Reader(), "acct", "key", terminal_states={"done"}, status=lambda x: None, timeout=1)
+            await module.wait_for_request(Reader(), "acct", "ordinary_order", "key", terminal_states={"completed"}, status=lambda x: None, timeout=1)
         assert caught.value is not error
         print("Baseline protocol timeout behavior reproduced")
     reader = Reader()
     with pytest.raises(TimeoutError) as caught:
-        await wait_for_request(reader, "acct", "key", terminal_states={"done"}, status=lambda x: None, timeout=1)
+        await wait_for_request(reader, "acct", "ordinary_order", "key", terminal_states={"completed"}, status=lambda x: None, timeout=1)
     assert caught.value is error and reader.calls == 1
 
 

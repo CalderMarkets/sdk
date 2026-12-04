@@ -17,8 +17,10 @@ async def observe_frames(
         raise ValueError("Choose between 1 and 100 frames")
     if not 0 < receive_timeout <= 150:
         raise ValueError("Choose a receive timeout up to 150 seconds")
+    if settings.task not in ("ordinary_order", "market_making"):
+        raise ValueError("Explicit supported stream task required")
     values = [await read_retained(client, settings)]
-    async with await client.stream(settings.account_id, settings.request_key) as stream:
+    async with await client.stream(settings.account_id, settings.task, settings.request_key) as stream:
         for _ in range(count):
             values.append(await asyncio.wait_for(stream.receive(), receive_timeout))
     return values
@@ -34,10 +36,10 @@ async def observe_until(
     def status(value: Any) -> str | None:
         if not isinstance(value, dict):
             return None
-        selected = value.get(field_name)
+        selected = value.get("worker", {}).get(field_name)
         return selected if isinstance(selected, str) else None
     return await wait_for_request(
-        client, settings.account_id, settings.request_key,
+        client, settings.account_id, settings.task, settings.request_key,
         terminal_states=final_labels, status=status, timeout=timeout,
     )
 

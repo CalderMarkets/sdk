@@ -72,6 +72,9 @@ def _resolve(envelope: dict[str, Any]) -> dict[str, Any]:
     path = operation["path"]
     key_limit = 512
     for name, value in paths.items():
+        parameter = next(p for p in parameters if p["in"] == "path" and p["name"] == name)
+        if _validate(parameter["schema"], value):
+            raise ValueError("Invalid operation path parameter")
         path = path.replace("{" + name + "}", segment(value, 256 if name == "account_id" else key_limit))
     query = envelope["query_parameters"]
     allowed_query = {p["name"] for p in parameters if p["in"] == "query"}
@@ -96,11 +99,13 @@ def _resolve(envelope: dict[str, Any]) -> dict[str, Any]:
         for name, limit in (("account_id", 256), ("request_key", key_limit)):
             if name in body:
                 segment(body[name], limit)
-    if "{operation}" in operation["path"]:
-        if paths["operation"] not in ("capture", "attach", "read", "stop"):
-            raise ValueError("Explicit recovery operation required")
+    if operation_id in ("capture_recovery", "attach_recovery", "read_recovery", "stop_recovery"):
         receipt = body["receipt_id"]
-        if str(UUID(receipt)) != receipt:
+        try:
+            canonical = str(UUID(receipt)) == receipt
+        except (ValueError, TypeError, AttributeError):
+            canonical = False
+        if not canonical:
             raise ValueError("Canonical recovery reference required")
     rendered = {"operation_id": operation_id, "method": operation["method"],
                 "path": path, "query_parameters": dict(query)}

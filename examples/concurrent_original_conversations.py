@@ -1,4 +1,5 @@
 """Independent application tasks share a real client and exact finite histories."""
+from examples.typed_configuration import receipt_for, error_receipt
 import asyncio
 import json
 from calder_markets import CalderClientError, monitor_reads
@@ -38,7 +39,7 @@ async def demonstrate(reverse=False):
     a, b, _ = original_reads()
     first, second = histories(a, b)
     fixture = scripted_client(http_conversations=(
-        HttpConversation((*first.steps, HttpStep(a, {}))), second))
+        HttpConversation((*first.steps, HttpStep(a, receipt_for(a)))), second))
     async with fixture as client:
         result = await run_application(client, (a, b), reverse=reverse)
     return {**result, "closed": fixture.closed}

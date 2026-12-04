@@ -1,4 +1,5 @@
 """Strict real-client fixture behavior, including normalized sticky failures."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 import asyncio
 
 import pytest
@@ -16,9 +17,9 @@ async def test_existing_observed_and_unknown_contracts_without_global_session(mo
         raise AssertionError("Unexpected live session creation")
     monkeypatch.setattr("aiohttp.ClientSession", forbidden)
     result = await demonstrate()
-    assert result["observed"] == {"observation": "synthetic"}
+    assert result["observed"]["request"]["task"] == "ordinary_order"
     assert result["methods"] == ["POST", "GET", "POST"]
-    assert result["retained"]["config"]["amount"] == "0.1000"
+    assert result["retained"]["intent"]["terms"]["quantity"] == "0.0100"
     result = await demonstrate_uncertain()
     assert result["outcome"] == "unknown" and result["methods"] == ["POST", "GET"]
     assert result["paths"][1].endswith("/example-caller-reference")
@@ -27,7 +28,7 @@ async def test_existing_observed_and_unknown_contracts_without_global_session(mo
 @pytest.mark.asyncio
 async def test_mismatch_cannot_be_swallowed_by_collection_normalization():
     a, b, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {}),))
+    fixture = scripted_client((HttpStep(a, receipt_for(a)),))
     with pytest.raises(ScriptMismatch):
         async with fixture as client:
             result = await collect_reads(client, (b,), concurrency=1, timeout=1)
@@ -45,23 +46,23 @@ async def test_exhausted_http_and_unopened_stream_fail_normal_exit():
             with pytest.raises(CalderClientError):
                 await client.execute(a)
     with pytest.raises(ScriptMismatch):
-        async with scripted_client(common_streams=(CommonStreamScript("a", "b", ()),)):
+        async with scripted_client(common_streams=(CommonStreamScript("a", "ordinary_order", "b", ()),)):
             pass
     with pytest.raises(ScriptMismatch):
-        async with scripted_client((HttpStep(a, {}),)):
+        async with scripted_client((HttpStep(a, receipt_for(a)),)):
             pass
 
 
 @pytest.mark.asyncio
 async def test_concurrent_factories_detach_reply_and_do_not_share_cursors():
     a, _, _ = original_reads()
-    body = {"nested": [None, "0.0100", True]}
+    body = receipt_for(a, observations={"orders": [{"client_id": "synthetic-order", "venue_id": None, "quantity": "0.0100"}]})
     first = scripted_client((HttpStep(a, body),))
-    second = scripted_client((HttpStep(a, {"other": 2}),))
-    body["nested"].clear()
+    second = scripted_client((HttpStep(a, receipt_for(a)),))
+    body["observations"]["orders"].clear()
     async with first as one, second as two:
         x, y = await asyncio.gather(one.execute(a), two.execute(a))
-        assert x == {"nested": [None, "0.0100", True]} and y == {"other": 2}
+        assert x["observations"]["orders"] == [{"client_id": "synthetic-order", "venue_id": None, "quantity": "0.0100"}] and y == receipt_for(a)
         first.assert_complete()
         second.assert_complete()
         assert not first.closed and first.calls == second.calls
@@ -74,12 +75,12 @@ async def test_concurrent_factories_detach_reply_and_do_not_share_cursors():
 @pytest.mark.asyncio
 async def test_real_byte_cap_and_cached_json_null():
     a, _, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {"s": "x" * 40}), HttpStep(a, None)))
+    fixture = scripted_client((HttpStep(a, receipt_for(a)), HttpStep(a, receipt_for(a))))
     from calder_markets import RequestOptions
     async with fixture as client:
         with pytest.raises(CalderResponseError):
             await client.execute(a, options=RequestOptions(max_response_bytes=8))
-        assert await client.execute(a, options=RequestOptions(max_response_bytes=4)) is None
+        assert await client.execute(a, options=RequestOptions(max_response_bytes=2048)) == receipt_for(a)
 
 
 @pytest.mark.asyncio
@@ -87,7 +88,7 @@ async def test_gate_enforces_elapsed_request_timeout_not_only_injected_fault():
     from calder_markets import RequestOptions
     a, _, _ = original_reads()
     started, release = asyncio.Event(), asyncio.Event()
-    fixture = scripted_client((HttpStep(a, {}, started=started, release=release),))
+    fixture = scripted_client((HttpStep(a, receipt_for(a), started=started, release=release),))
     async with fixture as client:
         with pytest.raises(CalderTimeoutError):
             await client.execute(a, options=RequestOptions(timeout=0.02))
@@ -98,22 +99,22 @@ async def test_gate_enforces_elapsed_request_timeout_not_only_injected_fault():
 
 @pytest.mark.asyncio
 async def test_stream_frames_use_native_decoder_and_early_close_abandons_tail():
-    frames = [StreamFrame("text", '{"n":1}'), StreamFrame("text", "unused tail")]
-    fixture = scripted_client(common_streams=(CommonStreamScript("a", "b", frames),))
+    frames = [StreamFrame("text", __import__("json").dumps(stream_receipt("a", "ordinary_order", "b"))), StreamFrame("text", "unused tail")]
+    fixture = scripted_client(common_streams=(CommonStreamScript("a", "ordinary_order", "b", frames),))
     frames.clear()
     async with fixture as client:
-        async with await client.stream("a", "b") as stream:
-            assert await stream.receive() == {"n": 1}
+        async with await client.stream("a", "ordinary_order", "b") as stream:
+            assert await stream.receive() == stream_receipt("a", "ordinary_order", "b")
         fixture.assert_complete()
     assert fixture.closed
 
 
 @pytest.mark.asyncio
 async def test_exhausted_stream_sticks_even_after_native_error_is_caught():
-    fixture = scripted_client(common_streams=(CommonStreamScript("a", "b", ()),))
+    fixture = scripted_client(common_streams=(CommonStreamScript("a", "ordinary_order", "b", ()),))
     with pytest.raises(ScriptMismatch):
         async with fixture as client:
-            async with await client.stream("a", "b") as stream:
+            async with await client.stream("a", "ordinary_order", "b") as stream:
                 with pytest.raises(CalderClientError):
                     await stream.receive()
     assert fixture.closed
@@ -123,7 +124,7 @@ async def test_exhausted_stream_sticks_even_after_native_error_is_caught():
 async def test_primary_and_cancellation_preserved_with_unused_diagnostic():
     a, _, _ = original_reads()
     for primary in (RuntimeError("caller"), asyncio.CancelledError("caller")):
-        fixture = scripted_client((HttpStep(a, {}),))
+        fixture = scripted_client((HttpStep(a, receipt_for(a)),))
         with pytest.raises(type(primary)) as caught:
             async with fixture:
                 raise primary
@@ -137,12 +138,12 @@ async def test_exact_scalar_matching_not_python_bool_int_equality():
     # Probe the private session boundary to exercise scalar semantics unavailable
     # as freely authored bodies in the retained public seven-operation schema.
     submit, _, _ = operations()
-    fixture = scripted_client((HttpStep(submit, {}),))
+    fixture = scripted_client((HttpStep(submit, receipt_for(submit)),))
     with pytest.raises(ScriptMismatch):
         async with fixture as client:
             rendered = submit.render()
             body = rendered["body"]
-            body["config"]["amount"] = True
+            body["configuration"]["quantity"] = True
             with pytest.raises(ScriptMismatch):
                 fixture._session.request("POST", "https://offline.invalid" + rendered["path"],
                                          json=body, allow_redirects=False)
@@ -163,13 +164,13 @@ def test_script_validation_is_closed_and_safe_repr():
             StreamFrame(*args)
     assert "original-a" not in repr(HttpStep(a, {"private": "hidden"}))
     assert "hidden" not in repr(HttpStep(a, {"private": "hidden"}))
-    assert "secret" not in repr(CommonStreamScript("secret", "secret", ()))
+    assert "secret" not in repr(CommonStreamScript("secret", "ordinary_order", "secret", ()))
 
 
 @pytest.mark.asyncio
 async def test_script_mismatch_precedes_ordinary_cleanup_failure(monkeypatch):
     a, _, _ = original_reads()
-    fixture = scripted_client((HttpStep(a, {}),))
+    fixture = scripted_client((HttpStep(a, receipt_for(a)),))
     async def fail_close():
         fixture._session.closed = True
         raise RuntimeError("ordinary close failure")
@@ -205,11 +206,11 @@ async def test_fresh_cancel_during_fixture_cleanup_is_not_swallowed(monkeypatch)
 @pytest.mark.asyncio
 async def test_canceled_frame_gate_drains_waiters_without_releasing_script_event():
     started, release = asyncio.Event(), asyncio.Event()
-    fixture = scripted_client(common_streams=(CommonStreamScript("a", "b", (
+    fixture = scripted_client(common_streams=(CommonStreamScript("a", "ordinary_order", "b", (
         StreamFrame("text", '{}', started=started, release=release),
     )),))
     async with fixture as client:
-        stream = await client.stream("a", "b")
+        stream = await client.stream("a", "ordinary_order", "b")
         task = asyncio.create_task(stream.receive())
         await asyncio.wait_for(started.wait(), 1)
         task.cancel("frame caller")
@@ -225,12 +226,12 @@ async def test_canceled_frame_gate_drains_waiters_without_releasing_script_event
 async def test_raw_and_conversation_extensions_keep_async_owner_single_use():
     from calder_markets import prepare_operation
     from calder_markets.testing import BodyChunk, RawBody, HttpConversation
-    operation = prepare_operation("read_v1_accounts__account_id__requests__request_key__get",
-                                  path_parameters={"account_id": "a", "request_key": "k"})
+    operation = prepare_operation("read_request",
+                                  path_parameters={**{"account_id": "a", "request_key": "k"}, "task": "ordinary_order"})
     fixture = scripted_client(http_conversations=(HttpConversation((
-        HttpStep(operation, raw=RawBody((BodyChunk(b'null'),))),)),))
+        HttpStep(operation, raw=RawBody((BodyChunk(__import__("json").dumps(receipt_for(operation)).encode()),))),)),))
     async with fixture as client:
-        assert await client.execute(operation) is None
+        assert await client.execute(operation) == receipt_for(operation)
     with pytest.raises(RuntimeError):
         await fixture.__aenter__()
     assert fixture.closed and len(fixture.calls) == 1

@@ -21,7 +21,7 @@ from .sync import CalderSyncClient
 from .validation import validate_configuration
 
 # Explicit public read surface, not an inference that every GET is CLI-safe.
-_READ_OPERATIONS = frozenset({'agent_connection_check_v1_accounts__account_id__connection_check_get', 'read_timed_v1_accounts__account_id__timed_execution__request_key__get', 'read_v1_accounts__account_id__requests__request_key__get'})
+_READ_OPERATIONS = frozenset({'check_connection', 'read_request'})
 
 
 class _Usage(ValueError):
@@ -48,11 +48,13 @@ def _parser() -> argparse.ArgumentParser:
     read.add_argument("--operation", required=True)
     read.add_argument("--account-id", required=True)
     read.add_argument("--request-key")
+    read.add_argument("--task", choices=("ordinary_order", "market_making", "timed"))
     read.add_argument("--offset", type=int)
     read.add_argument("--timeout", type=float, default=150.0)
     watch = commands.add_parser("watch")
     watch.add_argument("--account-id", required=True)
     watch.add_argument("--request-key", required=True)
+    watch.add_argument("--task", required=True, choices=("ordinary_order", "market_making"))
     watch.add_argument("--max-snapshots", type=int, required=True)
     watch.add_argument("--timeout", type=float, required=True)
     check = commands.add_parser("check-reads")
@@ -142,7 +144,11 @@ def _read_prepared(args: argparse.Namespace):
     query_names = {p["name"] for p in parameters if p["in"] == "query"}
     if args.offset is not None and "offset" not in query_names:
         raise _Usage("Offset does not match operation")
+    if ("task" in path_names) != (args.task is not None):
+        raise _Usage("Task does not match operation")
     paths = {"account_id": args.account_id}
+    if args.task is not None:
+        paths["task"] = args.task
     if args.request_key is not None:
         paths["request_key"] = args.request_key
     return prepare_operation(args.operation, path_parameters=paths,
@@ -168,7 +174,7 @@ def _online(args: argparse.Namespace) -> int:
             _write(client.execute(prepared, options=options))
         else:
             client.consume_request_snapshots(
-                args.account_id, args.request_key, _write,
+                args.account_id, args.task, args.request_key, _write,
                 max_snapshots=args.max_snapshots, timeout=options.timeout,
             )
     return 0
@@ -214,7 +220,7 @@ def _read_manifest(location: str, *, follow: bool):
         if (type(item) is not dict or set(item) != {"operation_id", "path_parameters"}
                 or type(item["operation_id"]) is not str
                 or item["operation_id"] not in _READ_OPERATIONS
-                or (follow and item["operation_id"] == "agent_connection_check_v1_accounts__account_id__connection_check_get")
+                or (follow and item["operation_id"] == "check_connection")
                 or type(item["path_parameters"]) is not dict):
             raise _Usage("Invalid read manifest member")
         operations.append(prepare_operation(item["operation_id"], path_parameters=item["path_parameters"]))

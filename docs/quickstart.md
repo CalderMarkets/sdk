@@ -1,7 +1,7 @@
 # Quickstart
 
-1. Construct `LimitTWAPRequest` terms and a `TimedBody` with your own stable request key. Preserve amount and price as strings.
-2. Call `prepare_operation("submit_timed_v1_accounts__account_id__timed_execution_post", path_parameters={"account_id": account}, body=body)`.
+1. Construct `PolicyTimed` terms and a `TimedBody` with your own stable request key. Preserve quantity and limit_price as strings; provide market_ref.symbol, direction, slice_count and interval_seconds explicitly.
+2. Call `prepare_operation("start_timed", path_parameters={"account_id": account}, body=body)`.
 3. Inspect `prepared.render()`. The immutable operation keeps detached JSON bytes; editing original inputs or a rendered copy cannot edit the prepared terms.
 4. Only with explicit execution authority, open `CalderClient` and call `await client.execute(prepared)` once.
 5. Reconcile via `await client.read_timed(account, original_key)`. An uncertain write is not authorization for a second write.

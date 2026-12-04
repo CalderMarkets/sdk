@@ -1,4 +1,5 @@
 """Synchronous application behavior and internal lifecycle checks."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt, connection_receipt, recovery_receipt
 import asyncio
 import inspect
 import threading
@@ -17,12 +18,12 @@ from examples.sync_offline_application import demonstrate
 
 def test_real_public_type_and_connected_application():
     a, b, _ = original_reads()
-    owner = scripted_sync_client((HttpStep(a, 1), HttpStep(b, 2)))
+    owner = scripted_sync_client((HttpStep(a, receipt_for(a, observations={"cycle_number": 1})), HttpStep(b, receipt_for(b, observations={"cycle_number": 2}))))
     assert not owner.closed and owner.calls == ()
     with owner as client:
         assert type(client) is CalderSyncClient
-        assert client.execute(a) == 1
-        assert client.execute_with_info(b).data == 2
+        assert client.execute(a) == receipt_for(a, observations={"cycle_number": 1})
+        assert client.execute_with_info(b).data == receipt_for(b, observations={"cycle_number": 2})
         owner.assert_complete()
         assert not owner.closed
     owner.assert_complete()
@@ -40,10 +41,10 @@ def test_real_public_type_and_connected_application():
 def test_sticky_mismatch_and_required_requests(mode):
     a, b, _ = original_reads()
     if mode.endswith('_q'):
-        owner = scripted_sync_client(http_conversations=(HttpConversation((HttpStep(a, 1),)),))
+        owner = scripted_sync_client(http_conversations=(HttpConversation((HttpStep(a, receipt_for(a, observations={"cycle_number": 1})),)),))
     else:
-        owner = scripted_sync_client((HttpStep(a, 1),), common_streams=(
-            (CommonStreamScript('example-account', 'original-a', (StreamFrame('text', frame('original-a')),)),)
+        owner = scripted_sync_client((HttpStep(a, receipt_for(a, observations={"cycle_number": 1})),), common_streams=(
+            (CommonStreamScript('example-account', "ordinary_order", 'original-a', (StreamFrame('text', frame('original-a')),)),)
             if mode == 'unopened' else ()))
     with pytest.raises(ScriptMismatch):
         with owner as client:
@@ -51,7 +52,7 @@ def test_sticky_mismatch_and_required_requests(mode):
                 with pytest.raises(CalderClientError):
                     client.execute(b)
             elif mode == 'exhausted_q':
-                assert client.execute(a) == 1
+                assert client.execute(a) == receipt_for(a, observations={"cycle_number": 1})
                 with pytest.raises(CalderClientError):
                     client.execute(a)
             elif mode == 'unopened':
@@ -60,10 +61,10 @@ def test_sticky_mismatch_and_required_requests(mode):
 
 
 def test_manual_close_active_adapters_no_dead_runner_work():
-    owner = scripted_sync_client(common_streams=(CommonStreamScript('example-account', 'original-a', (
+    owner = scripted_sync_client(common_streams=(CommonStreamScript('example-account', "ordinary_order", 'original-a', (
         StreamFrame('text', frame('original-a')), StreamFrame('text', frame('original-a')))),))
     with owner as client:
-        with client.group_request_snapshots((('example-account', 'original-a'),), timeout=1,
+        with client.group_request_snapshots((('example-account', 'ordinary_order', 'original-a'),), timeout=1,
                                              max_snapshots=2, failure_policy='isolate') as events:
             assert next(events).index == 0
             client.close()
@@ -76,7 +77,7 @@ def test_manual_close_active_adapters_no_dead_runner_work():
 
 def test_caught_manual_mismatch_pending_and_later_primary_preserved():
     a, _, _ = original_reads()
-    owner = scripted_sync_client((HttpStep(a, {}),))
+    owner = scripted_sync_client((HttpStep(a, receipt_for(a)),))
     with pytest.raises(ScriptMismatch):
         with owner as client:
             with pytest.raises(ScriptMismatch):
@@ -123,7 +124,7 @@ def test_wrong_thread_and_single_entry():
 @pytest.mark.parametrize('mode', ['awaitable', 'non_bool', 'exception', 'reentry'])
 def test_predicate_faults_and_busy_guard(mode):
     a, _, _ = original_reads()
-    owner = scripted_sync_client((HttpStep(a, {'x': 1}),))
+    owner = scripted_sync_client((HttpStep(a, receipt_for(a, observations={"accounting": {"pnl_quote": 1}})),))
     primary = ValueError('policy')
     returned = []
     with owner as client:
@@ -154,14 +155,14 @@ def test_raw_normalization_and_elapsed_timeout_sibling():
     a, b, _ = original_reads()
     waiting, release = asyncio.Event(), asyncio.Event()
     owner = scripted_sync_client((HttpStep(a, raw=RawBody((BodyChunk(b'{'),))),
-        HttpStep(a, raw=RawBody((BodyChunk(b'1', started=waiting, release=release),))), HttpStep(b, {})))
+        HttpStep(a, raw=RawBody((BodyChunk(__import__("json").dumps(receipt_for(a)).encode(), started=waiting, release=release),))), HttpStep(b, receipt_for(b))))
     with owner as client:
         outcomes = client.collect_reads((a,), concurrency=1, timeout=1)
         assert outcomes[0].value.status == 200
         with pytest.raises(CalderTimeoutError) as caught:
             client.execute(a, options=RequestOptions(0.02, 32))
         assert waiting.is_set() and caught.value.status == 200 and not release.is_set()
-        assert client.execute(b) == {}
+        assert client.execute(b) == receipt_for(b)
     assert owner.closed and len(owner.calls) == 3
 
 
@@ -343,12 +344,12 @@ def test_source_internal_exit_fallback_and_runner_failure_primary(monkeypatch):
 
 def test_disjoint_owners_interleaved_same_thread():
     a, _, _ = original_reads()
-    first = scripted_sync_client((HttpStep(a, 1),))
-    second = scripted_sync_client((HttpStep(a, 2),))
+    first = scripted_sync_client((HttpStep(a, receipt_for(a, observations={"cycle_number": 1})),))
+    second = scripted_sync_client((HttpStep(a, receipt_for(a, observations={"cycle_number": 2})),))
     with first as one:
         with second as two:
-            assert one.execute(a) == 1
-            assert two.execute(a) == 2
+            assert one.execute(a) == receipt_for(a, observations={"cycle_number": 1})
+            assert two.execute(a) == receipt_for(a, observations={"cycle_number": 2})
         assert second.closed and not first.closed
     assert first.closed
 
@@ -453,6 +454,7 @@ from calder_markets.testing import (CommonStreamScript, HttpStep, ScriptMismatch
                                    StreamFrame, scripted_sync_client)
 from examples.collect_originals import original_reads
 from examples.group_common_streams import frame
+from examples.typed_configuration import receipt_for
 
 primary_kind, cleanup_kind, incomplete = sys.argv[1:]
 incomplete = incomplete == "True"
@@ -463,9 +465,9 @@ cleanup = {"cancel": asyncio.CancelledError("native session close"),
            "keyboard": KeyboardInterrupt("native session close"),
            "system": SystemExit(23)}[cleanup_kind]
 a, b, _ = original_reads()
-steps = (HttpStep(a, 1),) + ((HttpStep(b, 2),) if incomplete else ())
+steps = (HttpStep(a, receipt_for(a)),) + ((HttpStep(b, receipt_for(b)),) if incomplete else ())
 owner = scripted_sync_client(steps, common_streams=(CommonStreamScript(
-    "example-account", "original-a", (StreamFrame("text", frame("original-a")),)),))
+    "example-account", "ordinary_order", "original-a", (StreamFrame("text", frame("original-a")),)),))
 fixture, log = owner._fixture, []
 session = fixture._session
 original_session_close = session.close
@@ -494,8 +496,8 @@ with patch.object(session, "close", close_session), \
     try:
         with owner as client:
             loop = owner._loop
-            assert client.execute(a) == 1
-            reader = client.request_snapshots("example-account", "original-a",
+            assert client.execute(a) == receipt_for(a)
+            reader = client.request_snapshots("example-account", "ordinary_order", "original-a",
                                               max_snapshots=2, timeout=2)
             reader.__enter__()
             assert next(reader)["request_key"] == "original-a"
@@ -527,7 +529,7 @@ with patch.object(session, "close", close_session), \
     assert owner.closed and fixture._exited and client._closed and loop.is_closed()
     assert reader._closed and not client._adapters and connection.closed and response.closed
     assert connection._position == 1 and len(session._connections) == len(session._responses) == 1
-    assert owner.calls == (("GET", "/v1/accounts/example-account/requests/original-a"),)
+    assert owner.calls == (("GET", "/v4/accounts/example-account/requests/ordinary_order/original-a"),)
     expected_notes = ["Synthetic transcript incomplete during cleanup"] if incomplete else []
     assert getattr(caught, "__notes__", []) == expected_notes
     if incomplete:

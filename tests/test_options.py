@@ -1,4 +1,5 @@
 """Per-call options cannot mutate session defaults or permit credential inputs."""
+from examples.typed_configuration import receipt_for, request_receipt, stream_receipt
 import asyncio
 from dataclasses import FrozenInstanceError
 
@@ -35,10 +36,10 @@ async def test_concurrent_call_timeouts_are_independent_and_direct_call_stays_de
             return original(method, url, json=json, allow_redirects=allow_redirects)
         session.request = request
         session.replies.extend([Reply(), Reply(), Reply()])
-        prepared = prepare_operation(READ, path_parameters={"account_id": "acct", "request_key": "original"})
+        prepared = prepare_operation(READ, path_parameters={**{"account_id": "acct", "request_key": "original"}, "task": "ordinary_order"})
         await asyncio.gather(client.execute(prepared, options=RequestOptions(.1)),
                              client.execute(prepared, options=RequestOptions(3)))
-        await client.read("acct", "original")
+        await client.read("acct", "ordinary_order", "original")
         assert [b.total if b is not None else None for b in budgets] == [.1, 3, None]
         assert session.configuration["timeout"].total == 150
         assert len(session.sent) == 3
