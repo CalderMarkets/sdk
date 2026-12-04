@@ -1,0 +1,43 @@
+name: Publish accepted Python distribution
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pypi-calder-markets-sdk
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: pypi
+      url: https://pypi.org/p/calder-markets-sdk
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download accepted release distributions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          gh release download v0.1.0 --dir dist \
+            --pattern calder_markets_sdk-0.1.0-py3-none-any.whl \
+            --pattern calder_markets_sdk-0.1.0.tar.gz
+          cd dist
+          sha256sum --check <<'CHECKSUMS'
+          d01e5b186ee0959fa1d8c30692d5c78ff9ca1a0e1e2624bb4470799ed5f6a3b4  calder_markets_sdk-0.1.0-py3-none-any.whl
+          1900fb4c4d23e4ccbb053f74b915502f0a983ed1daecbbe75d1b556ed905eefa  calder_markets_sdk-0.1.0.tar.gz
+          CHECKSUMS
+      - name: Publish to PyPI through trusted identity
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: dist/
